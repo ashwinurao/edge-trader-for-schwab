@@ -26,6 +26,13 @@ The price: the row's `last` from Edge Scanner. Before the 09:25 freeze that is t
 which Edge Scanner refreshes once a minute; after it, the frozen pick's. So the estimate changes once
 a minute, not with every tick. No Schwab or Edge Scanner call is added here.
 
+During the first minute (Ash, 2026-12-01 22:14:02 UTC, project thread "Update plan shares live in
+the first minute"): a waiting row that carries row["so_far"], the 09:30 minute so far from the
+charts' Alpaca bars (first_minute_so_far.py), is sized on that bar instead of the typical one, so
+the number follows each new high or low of the minute, every 2 to 3 s. Its risk is the range so
+far, which the rest of the minute can only widen, so the number usually falls as the minute goes on
+and is often cut by the room early in it. No "usually" range then: out["basis"] is "so_far".
+
 Display only, like brief 22's estimate: it lives in row["estimate_fit"] and view["estimate_fit"],
 never in a row's sides or shares, so nothing that sends an order reads it.
 """
@@ -49,6 +56,18 @@ def typical_bar(price: Decimal, atr: Decimal, first_minute_atr: Decimal) -> dict
     high = (price + half).quantize(CENT, ROUND_CEILING)
     low = (price - half).quantize(CENT, ROUND_FLOOR)
     return {"open": float(price), "high": float(high), "low": float(low), "close": float(price)}
+
+
+def so_far_bar(bar) -> Optional[dict]:
+    """A usable 09:30 minute so far (first_minute_so_far.bars_by_name), or None."""
+    if not isinstance(bar, Mapping):
+        return None
+    hl = [_dec(bar.get(k)) for k in ("high", "low", "close")]
+    if any(x is None for x in hl) or hl[1] > hl[0]:
+        return None
+    o = _dec(bar.get("open"))
+    return {"open": float(o if o is not None else hl[2]), "high": float(hl[0]), "low": float(hl[1]),
+            "close": float(hl[2]), "forming": bool(bar.get("forming")), "as_of_et": bar.get("as_of_et")}
 
 
 def _dec(v) -> Optional[Decimal]:
@@ -77,6 +96,9 @@ def apply(rows: list, trading_date: date, risk: Optional[Decimal], calm: Optiona
     usable, built = [], {k: [] for k in KINDS}
     for r in rows:
         atr, price = _dec(r.get("atr")), _dec(r.get("last"))
+        so_far = so_far_bar(r.get("so_far"))
+        if so_far is not None and price is None:
+            price = _dec(so_far["close"])
         missing = [w for w, v in (("no ATR from Edge Scanner", atr), ("no price from Edge Scanner", price)) if v is None]
         if risk is None:
             missing.append("no risk per pick set")
@@ -85,9 +107,11 @@ def apply(rows: list, trading_date: date, risk: Optional[Decimal], calm: Optiona
             continue
         usable.append(r)
         for k in KINDS:
+            # The 09:30 minute so far (first_minute_so_far.py, Ash 2026-12-01 22:14:02 UTC) is the
+            # same bar at all three: the minute is partly known, so there is no usual range to show.
             src = {"rank": r.get("rank"), "ticker": r.get("ticker"),
                    "levels": {"atr": float(atr), "last": float(price)},
-                   "first_minute": typical_bar(price, atr, mults[k])}
+                   "first_minute": so_far or typical_bar(price, atr, mults[k])}
             built[k].append(build_row(src, trading_date, bar_end, risk, calm, pb, bp, rates))
     if not usable:
         return None
@@ -100,13 +124,18 @@ def apply(rows: list, trading_date: date, risk: Optional[Decimal], calm: Optiona
         t, w, n = built["typical"][i], built["wide"][i], built["narrow"][i]
         sh = t.get("shares") or {}
         out = {"state": sh.get("state"), "text": sh.get("text") or "", "price": r.get("last"),
-               "as_of_et": as_of_et, "first_minute_atr": float(pb.estimate_first_minute_atr)}
+               "as_of_et": as_of_et, "first_minute_atr": float(pb.estimate_first_minute_atr),
+               "basis": "typical", "so_far": None}
+        sf = so_far_bar(r.get("so_far"))
+        if sf is not None:
+            out.update(basis="so_far", so_far={"high": sf["high"], "low": sf["low"], "as_of_et": sf["as_of_et"],
+                                               "forming": sf["forming"]})
         if sh.get("state") in ("FULL", "CALM") and isinstance(t.get("long"), Mapping):
             for s in SIDES:
                 ts = t[s]
                 ends = sorted(x for x in ((w[s] or {}).get("shares"), (n[s] or {}).get("shares"))
                               if isinstance(x, int) and not isinstance(x, bool))
-                lo, hi = (ends[0], ends[-1]) if ends else (None, None)
+                lo, hi = (ends[0], ends[-1]) if ends and sf is None else (None, None)
                 out[s] = {"shares": ts.get("shares"), "risk_shares": ts.get("risk_shares"),
                           "decided_by": ts.get("decided_by"), "entry": ts.get("entry"), "stop": ts.get("stop"),
                           "leverage": ts.get("leverage"), "rate_known": ts.get("rate_known"),
@@ -115,7 +144,9 @@ def apply(rows: list, trading_date: date, risk: Optional[Decimal], calm: Optiona
                 out["state"] = (sh.get("state") if sh.get("state") == "FIT_NOT_KNOWN" else "NOT_KNOWN")
         r["estimate_fit"] = out
     head = heads["typical"]
+    so_far_names = [r.get("ticker") for r in usable if so_far_bar(r.get("so_far")) is not None]
     return {"state": head.get("state"), "used": head.get("used"), "per_row": head.get("per_row"),
+            "so_far": so_far_names,
             "live": head.get("live"), "scaled": head.get("scaled"), "text": head.get("text"),
             "first_minute_atr": float(pb.estimate_first_minute_atr), "as_of_et": as_of_et,
             "room_share": head.get("room_share"), "unknown_rate": head.get("unknown_rate"),

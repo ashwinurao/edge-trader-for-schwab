@@ -605,6 +605,18 @@ the day's four picks as cards in rank order (`companion/opening_plan/static/open
   order reads it, and a card sizes from its own 09:30 minute as soon as that minute is in. With no
   risk set, no ATR or no price from Edge Scanner the card says why there is no estimate; with
   buying power not known it shows no shares.
+- **Estimated shares during the first minute** (2026-12-01, Ash in the project thread "Update plan
+  shares live in the first minute"; `companion/opening_plan/first_minute_so_far.py`). From 09:30:00 ET a
+  card that has no 09:30 minute of its own from Edge Scanner yet is estimated on the 09:30 minute so
+  far instead of the typical one: the forming minute from the charts' Alpaca bars (Edge Scanner's
+  plan-bars, Alpaca's bar widened by the latest trade), which the page already reads every 2 s. So
+  "≈ N" moves each time the price breaks the minute's high or low, every 2 to 3 s, and reads
+  "1st min so far HH:MM:SS" with no usual range. Its risk is the range so far, which the rest of the
+  minute can only widen, so the number usually falls as the minute goes on, and early in the minute
+  the account's room often decides it ("room decides"). It is used until 09:35 ET at the latest and
+  only while the bars are at most 10 s old; otherwise the card keeps the typical estimate. No new call
+  to Schwab or Edge Scanner. Still display only: Place all 4, Arm and every button size from the
+  card's own 09:30 minute, as before.
 - **One big button per card**, for what the pick needs now: **Flip** to the other side when the price
   crossed it while the entry rests; **Chase** when the price is past the entry with nothing filled;
   **Flatten** once filled. **Cancel** and **Take** are small beside it. Before any entry exists today

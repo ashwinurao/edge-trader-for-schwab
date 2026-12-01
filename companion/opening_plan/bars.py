@@ -8,7 +8,9 @@ request at a time per client, so on 2026-11-23, when price history answered HTTP
 waited 10 to 16 s behind them: "Schwab's order list is old", nothing was sent and Arm stayed off.
 The charts now make no Schwab call at all.
 
-Display only: no click and no armed send reads these bars.
+Display only: no click and no armed send reads these bars. From 09:30 ET the cards' estimated
+shares read the forming 09:30 minute from the last answer (Bars.peek, first_minute_so_far.py), never
+asking again.
 - One GET of Edge Scanner's /api/v2/ov-picks/plan-bars (scanner/plan_bars.py) for all names asked,
   over the LAN through feed.http_get (EDGE_SCANNER_URL, the Opening plan's one network read), with
   a short time limit (TIMEOUT_S). Edge Scanner reads Alpaca REST and caches 2 s.
@@ -120,6 +122,13 @@ class Bars:
                     self._busy = False
         return self._view(names)
 
+    def peek(self) -> dict:
+        """The last answer for the names the charts asked last, never asking (the first minute's
+        estimate, first_minute_so_far.py, reads the bars the A1 page already fetches)."""
+        with self._lock:
+            names = self._names
+        return self._view(names)
+
     def _ask(self, names: tuple) -> None:
         url = f"{self._base}{ROUTE}?tickers={quote(','.join(names), safe=',')}"
         try:
@@ -163,7 +172,8 @@ def demo_bars(tickers: Iterable[str], now: datetime, rows: Optional[list] = None
               last: Optional[Mapping[str, float]] = None) -> dict:
     """Invented minutes from 08:30 to now for the demo (no Schwab call). Before 09:30 each name drifts
     into its pre-market last price (`last`, demo_feed's levels); the 09:30 minute is left to the
-    page, which draws it from the row; from 09:31 it wanders on from that bar. Deterministic per name."""
+    page, which draws it from the row, except during that minute for a name with no bar of its own,
+    which gets a forming 09:30 bar; from 09:31 it wanders on from that bar. Deterministic per name."""
     et = now.astimezone(ET)
     out = {}
     by = {str(r.get("ticker") or "").upper(): r for r in rows or [] if isinstance(r, Mapping)}
@@ -198,5 +208,16 @@ def demo_bars(tickers: Iterable[str], now: datetime, rows: Optional[list] = None
                          "high": round(max(prev, c) + w, 2), "low": round(min(prev, c) - w, 2),
                          "volume": float(2000 + (seed * i) % 3000) * (3 if at.time() > time(9, 30) else 1)})
             prev = c
+        if time(9, 30) <= et.time() < time(9, 31) and not (num(bar.get("high")) and num(bar.get("low"))):
+            # A name with no 09:30 bar of its own yet: the minute forms here, a new high every few
+            # seconds and a new low less often, so the demo shows the first minute's estimate
+            # (first_minute_so_far.py) move as Edge Scanner's forming bar would.
+            sec = et.second
+            k_up, k_dn = 1 + sec // (5 + seed % 4), 1 + sec // (7 + (seed // 3) % 5)
+            hi, lo = anchor + step * .6 * k_up, anchor - step * .6 * k_dn
+            bars.append({"time": et_epoch(datetime.combine(et.date(), time(9, 30), tzinfo=ET)),
+                         "open": round(anchor, 2), "high": round(hi, 2), "low": round(lo, 2),
+                         "close": round(lo + (hi - lo) * ((seed + sec) % 7) / 6, 2), "volume": 0.0,
+                         "forming": True})
         out[t] = {"bars": bars, "at_et": et.strftime("%H:%M:%S"), "age_s": 0.0, "error": ""}
     return {"quiet": False, "refresh_s": s.refresh_s, "bars": out, "demo": True}

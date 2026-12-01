@@ -230,7 +230,10 @@ function header(row, e, side, lp, k) {
       ? `<div class="sh" title="${why.replace(/"/g, "&quot;")}"><span class="shn NONE">—</span></div>`
       : ef ? estimateShares(ef) : `<div class="sh"><span class="wait" title="${esc((row.estimate_fit || {}).text || "")}">sizes at 09:31</span></div>`;
   }
-  const estTag = ef && !(s && typeof s.shares === "number") ? `<span class="tag EST" title="Estimate: a typical first minute of ${ef.first_minute_atr} x ATR around the price${ef.as_of_et ? " of " + ef.as_of_et + " ET" : ""}. Sizes for real at 09:31.">EST</span>` : "";
+  const estWhy = ef && ef.basis === "so_far"
+    ? `Estimate: the 09:30 minute so far${(ef.so_far || {}).as_of_et ? ", as of " + ef.so_far.as_of_et + " ET" : ""}. The whole minute can only be wider, so the real shares can be fewer. Sizes for real at 09:31.`
+    : ef ? `Estimate: a typical first minute of ${ef.first_minute_atr} x ATR around the price${ef.as_of_et ? " of " + ef.as_of_et + " ET" : ""}. Sizes for real at 09:31.` : "";
+  const estTag = ef && !(s && typeof s.shares === "number") ? `<span class="tag EST" title="${esc(estWhy)}">EST</span>` : "";
   return `<span class="tk">${row.ticker}</span><span class="px" style="color:${pxColor}">${lp ? f2(lp.px) : "—"}</span>${atr}${lev}${tgt}${tag}${estTag}<span class="sp"></span>${sh}`;
 }
 
@@ -249,10 +252,14 @@ function estimateShares(ef) {
   const risk = Math.min(...[l.risk_shares, sh.risk_shares].filter(num).concat([Infinity]));
   const cut = most < risk;
   const rng = lo !== null && hi !== null && hi - lo >= 10 ? `usually ${lo.toLocaleString()}–${hi.toLocaleString()}` : (cut ? "room decides" : "");
-  const tip = (calm ? `Calm day: shorts only, ≈${num(sh.shares) ? sh.shares.toLocaleString() : "—"}. ` :
+  const tip = (ef.basis === "so_far" && ef.so_far ? `On the 09:30 minute so far: high ${f2(ef.so_far.high)}, low ${f2(ef.so_far.low)}. ` : "") + (calm ? `Calm day: shorts only, ≈${num(sh.shares) ? sh.shares.toLocaleString() : "—"}. ` :
                `Long ≈${num(l.shares) ? l.shares.toLocaleString() : "—"}, short ≈${num(sh.shares) ? sh.shares.toLocaleString() : "—"}. `) +
               (cut ? `Cut by the account's room; risk alone gives ${risk.toLocaleString()}.` : "Risk decides.");
-  const sub = [`est${ef.as_of_et ? " " + ef.as_of_et : ""}`, rng].filter(Boolean).join(" · ");
+  // From 09:30 ET a card with no bar of its own yet is sized on the minute so far (first_minute_so_far.py,
+  // Ash 2026-12-01 22:14:02 UTC): its number follows each new high or low, with no usual range.
+  const sf = ef.basis === "so_far" ? (ef.so_far || {}) : null;
+  const sub = sf ? [`1st min so far${sf.as_of_et ? " " + sf.as_of_et : ""}`, cut ? "room decides" : ""].filter(Boolean).join(" · ")
+                 : [`est${ef.as_of_et ? " " + ef.as_of_et : ""}`, rng].filter(Boolean).join(" · ");
   return `<div class="sh" title="${esc(tip)}"><span class="estn"><i>≈</i>${most.toLocaleString()}</span><span class="estsub">${sub}</span></div>`;
 }
 

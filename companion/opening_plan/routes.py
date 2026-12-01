@@ -22,7 +22,8 @@ risk per pick's own call (POST /api/opening-plan/risk), still the package's only
 
 The A1 page (2026-11-18) is `/opening-plan`; the earlier table is `/opening-plan/table`, its Details.
 GET /api/opening-plan/bars serves the charts' 1-minute bars (bars.py, built by bars_source from
-Edge Scanner's Alpaca bars; no Schwab call). The chart library is vendored (static/vendor/VENDORED.md) and
+Edge Scanner's Alpaca bars; no Schwab call). From 09:30 ET the view reads the forming 09:30 minute
+from those bars' last answer for the cards' estimate (first_minute_so_far.py), never asking again. The chart library is vendored (static/vendor/VENDORED.md) and
 served from disk by name, never from a CDN.
 """
 from __future__ import annotations
@@ -160,6 +161,27 @@ def register(app, store, guard, demo: bool = False, env: Mapping[str, str] = os.
             return []
         return [t for t, r in recs.items() if isinstance(r, Mapping) and r.get("order_id")]
 
+    def first_minute(at: datetime) -> dict:
+        """The 09:30 minute so far per name, for the cards' estimate (first_minute_so_far.py): the
+        charts' last bars, never a new ask. {} outside 09:30 to 09:35 ET."""
+        from . import first_minute_so_far as fms
+        try:
+            if demo and not url:
+                from .bars import demo_bars
+                from .demo_feed import picks_answer
+                picks = picks_answer(at)["day"]["picks"]
+                lv = {str(p.get("ticker")): p.get("levels") or {} for p in picks}
+                answer = demo_bars(list(lv), at, [{"ticker": t, "atr": v.get("atr")} for t, v in lv.items()],
+                                   last={t: v.get("last") for t, v in lv.items()})
+            elif bars is not None:
+                answer = bars.peek()
+            else:
+                return {}
+            return fms.bars_by_name(answer, at, pb)
+        except Exception:
+            log.exception("opening plan: the first minute so far could not be read")
+            return {}
+
     def current_view(ask: bool = True) -> dict:
         """Step 2's view. ask=False builds it from the feed's last answers and never asks Edge
         Scanner (the armed plan's row check: architect's review 1 of fork PR #27, 2026-11-13)."""
@@ -181,7 +203,8 @@ def register(app, store, guard, demo: bool = False, env: Mapping[str, str] = os.
         else:
             picks, clock = feed.read() if ask else feed.peek()
             view = build_view(picks.body, picks.ok_at, picks.error, clock.body, clock.ok_at, clock.error,
-                              stored_risk(store), at, pb, account=account, rates=today, fit=fit)
+                              stored_risk(store), at, pb, account=account, rates=today, fit=fit,
+                              so_far=first_minute(at))
         view["demo"] = demo and not url
         view["preview_rates"] = today
         return view

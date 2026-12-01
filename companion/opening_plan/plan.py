@@ -854,7 +854,8 @@ def settled_difference_for_plan(text: Any, rank_to: int, tickers: set) -> Option
 def build_view(picks: Optional[Mapping], picks_ok_at: Optional[datetime], picks_error: str,
                clock: Optional[Mapping], clock_ok_at: Optional[datetime], clock_error: str,
                risk: Optional[Decimal], now: datetime, pb: Playbook, account: Optional[Mapping] = None,
-               rates: Optional[Mapping] = None, fit: Optional[Mapping] = None) -> dict:
+               rates: Optional[Mapping] = None, fit: Optional[Mapping] = None,
+               so_far: Optional[Mapping] = None) -> dict:
     """The whole screen: header facts, the calm flag and one row per pick of the playbook.
 
     `picks` is Edge Scanner's last good answer from GET /api/v2/ov-picks (scanner/ov_picks_route.py),
@@ -864,6 +865,8 @@ def build_view(picks: Optional[Mapping], picks_ok_at: Optional[datetime], picks_
     `fit` turns on the fit-the-account rule (fit.py, Ash's go 2026-11-18 20:00:20 UTC):
     {"account": the unmasked account read, "room_share", "unknown_rate", "reserved": names with a plan
     entry today}. None (the tests of the rows before it) leaves the risk shares as they are.
+    `so_far` is {ticker: the 09:30 minute so far} (first_minute_so_far.bars_by_name, Ash 2026-12-01
+    22:14:02 UTC): a card still waiting for its own bar is estimated on it. Display only.
     """
     now_et = now.astimezone(ET)
     view = {
@@ -966,6 +969,8 @@ def build_view(picks: Optional[Mapping], picks_ok_at: Optional[datetime], picks_
         # (estimate_fit.py, Ash's pick 2026-11-19 14:19:00 UTC).
         waiting = [{"rank": b.get("rank"), "ticker": b.get("ticker"), "atr": b.get("atr"),
                     "last": _f(to_dec((a.get("levels") or {}).get("last"))) if isinstance(a.get("levels"), Mapping) else None,
+                    "so_far": (so_far or {}).get(str(b.get("ticker") or "").upper())
+                    if b["bar"]["state"] != WAITING else None,
                     "_row": b}
                    for a, b in zip(rows, view["rows"]) if b["bar"]["state"] in ESTIMATE_ROW_STATES]
         if waiting:
