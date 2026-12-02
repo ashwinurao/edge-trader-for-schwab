@@ -200,6 +200,15 @@
       "value": 3.0,
       "note": "start number, not approved by Ash on its own; Ash's go \"do all 5\" (project thread, 2026-11-19 17:02:46 UTC), change 3: one Schwab quotes read per pick this long before act_from_et opens the trading client's connections for the 09:31 burst (companion/plan_auto/warm.py)"
     },
+    "early_rest_et": {
+      "value": "09:30:59",
+      "note": "Ash's pick, 2026-12-02 15:43:23 UTC, on the card \"Pick when the armed plan rests its near-side entry before the bell\" in the Edge Trader project thread \"Rest opening entries before the bell\", after his go \"yes, build that\" (15:28:41 UTC). Only with EDGE_TRADER_PLAN_EARLY_REST=1 (companion/plan_auto/executor.py): from this time the armed plan may rest a pick's entry on the first minute so far",
+      "why": "2026 study of 557 top-4 picks (ov-research early_rest/README.md, project files): resting at 09:30:59 cut entries rejected as already through from 58 to 1 against a send reaching Schwab 1 s after 09:31:00, 23.0R to 30.6R; at 09:30:57 about 16% of picks filled inside the first minute"
+    },
+    "early_rest_max_age_seconds": {
+      "value": 1.5,
+      "note": "start number, not approved by Ash; the early rest uses the first minute so far only when Edge Scanner's trades request behind it began at most this long ago (it asks every 0.5 s from 09:30:55, scanner/open_recorder.py)"
+    },
     "fast_every_seconds": {
       "value": 0.1,
       "note": "start number, not approved by Ash on its own; change 4 of the same go: how often the armed plan reads the open tape from fast_from_seconds to fast_until_seconds around act_from_et (every_seconds otherwise)"

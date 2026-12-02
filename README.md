@@ -471,7 +471,7 @@ What the shadow log also says (brief 32):
 - **Its start.** At each start `data/companion.log` gets `opening plan shadow: on, weekdays 09:29:00 to
   09:36:00 ET, writing to ..., reading ...`, or `off` and why, then `opening plan switches:` with
   `EDGE_TRADER_PLAN_BUTTONS`, `EDGE_TRADER_PLAN_FLAT`, `EDGE_TRADER_PLAN_AUTO`,
-  `EDGE_TRADER_PLAN_AUTO_FLIP` and `EDGE_TRADER_PLAN_AUTO_CHASE` each `on` or `off` as set (a later
+  `EDGE_TRADER_PLAN_AUTO_FLIP`, `EDGE_TRADER_PLAN_AUTO_CHASE` and `EDGE_TRADER_PLAN_EARLY_REST` each `on` or `off` as set (a later
   switch still needs the ones before it). No other setting is printed. The lines come from `lifespan`
   in `companion/app.py`, after logging is set up; before brief 32 the shadow's line was written while
   the app was imported and reached no log. The shadow folder itself appears only at its first line,
@@ -1083,6 +1083,25 @@ request body or share count of your own positions, and no dollar amount: each `$
 calls of one send carry its ticket id as `req` (the same `ticket_id` as its `send_start` line here), and
 a cancel's calls carry `<pick>-cancel`, from the start line to the answer line (`netlog.name_calls`).
 
+**Early rest at 09:30:59 (off by default).** With `EDGE_TRADER_PLAN_EARLY_REST=1` as well as the armed
+plan's switches above, the armed plan starts at `armed.early_rest_et` (09:30:59 ET, Ash's pick on
+2026-12-02 15:43:23 UTC after his go "yes, build that" at 15:28:41 UTC, Edge Trader project thread
+"Rest opening entries before the bell") instead of 09:31:00. Until 09:31:00 it may send a pick's break
+entry on the first minute so far: the high and low of every trade print of the minute, which Edge
+Scanner's opening recorder reads from Alpaca and its open tape serves as `so_far` (Edge Scanner PR #54;
+`companion/opening_plan/tape.py`). So the entry is already resting at Schwab when the minute ends,
+instead of arriving about a second after 09:31:00, when Schwab rejects a stop the price has already
+crossed. The rules are the 09:31:00 send's: side nearer the last trade, the same stop-limit, calm day
+and size stage, the same handler and refusals; at Full the card's shares come from Edge Scanner's
+"so far" rows, fitted on the range so far. A pick is not rested early, and waits for the 09:30 bar as
+before, when its range so far is older than `armed.early_rest_max_age_seconds` (1.5 s, a start number),
+when the last trade is at or past the near trigger of that range, when the range has no width, or when
+the tape is not usable (`companion/opening_plan/engine.py`). From 09:31:00 nothing is early. The 09:30
+bar does not move a rested entry: the stop and shares stay on the range so far, unless Step 7's re-level
+is on. On 557 OV top-4 picks of 2026 this cut entries rejected as already through from 58 to 1, against
+a send reaching Schwab 1 s after 09:31:00 (`ov-research/early_rest/README.md` in the project files). With
+the switch on, the Arm dialog names the time and the Arm click confirms it.
+
 **Automatic flip and re-level (Step 7, off by default).** With `EDGE_TRADER_PLAN_AUTO_FLIP=1` as well
 as the armed plan's switches above, the armed plan may also move its own resting entry without a
 click (`companion/plan_auto/flip.py`). Without it, the armed plan says once "flip is not on: the entry
@@ -1398,6 +1417,7 @@ pushes a quote when it changes. `companion/quote_stream.py` holds the stream, `c
 | `EDGE_TRADER_PLAN_AUTO` | `1`, together with the three switches above, adds the armed plan: after your Arm click it sends the day's break entries at 1 share and cancels the unfilled ones (after the pullback wait, at 09:35 ET, or when you take the other side of that name by hand). Off by default. |
 | `EDGE_TRADER_PLAN_AUTO_FLIP` | `1`, together with the armed plan's switches (`EDGE_TRADER_PLAN_AUTO=1`), lets the armed plan flip and re-level its own resting entry. Off by default. |
 | `EDGE_TRADER_PLAN_FLAT` | `1`, together with the plan buttons' switches, adds Flat all and the cover watch (Add stop) to the Opening plan. Needed for any size stage above 1 share. Off by default. |
+| `EDGE_TRADER_PLAN_EARLY_REST` | `1`, together with `EDGE_TRADER_PLAN_AUTO=1` and the switches it needs, lets the armed plan rest each pick's entry at 09:30:59 ET on the first minute so far from Edge Scanner's trade prints (needs Edge Scanner PR #54). Off by default. |
 | `EDGE_TRADER_PLAN_AUTO_CHASE` | `1`, together with `EDGE_TRADER_PLAN_AUTO=1` and the switches it needs, lets the armed plan chase a pick that already traded through its level: one limit entry at the capped price with its stop, once per pick a day. Off by default. |
 
 ## Good to know

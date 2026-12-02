@@ -43,14 +43,30 @@ class ArmedRules:
     fast_every_seconds: float = 0.1
     fast_from_seconds: float = -1.0
     fast_until_seconds: float = 3.0
+    # The early rest (Ash, Edge Trader project thread "Rest opening entries before the bell",
+    # 2026-12-02 15:28:41 UTC "yes, build that"; card pick "09:30:59" at 15:43:23 UTC): from
+    # early_rest_et the plan may rest a pick's entry on the first minute so far, when that range is at
+    # most early_rest_max_age_seconds old. early_rest_on is set by the executor only with
+    # EDGE_TRADER_PLAN_EARLY_REST=1 (executor.py); off, the plan acts from act_from_et as before.
+    early_rest_et: Optional[time] = None
+    early_rest_max_age_seconds: float = 1.5
+    early_rest_on: bool = False
+
+    def act_start(self) -> time:
+        """When the plan starts to act: early_rest_et with the early rest on, else act_from_et."""
+        return self.early_rest_et if self.early_rest_on and self.early_rest_et is not None else self.act_from_et
 
     def bounds(self) -> dict:
-        """What the Arm dialog shows and the click confirms."""
-        return {"orders_per_pick": self.orders_per_pick, "orders_per_day": self.orders_per_day,
-                "calls_per_minute": self.calls_per_minute, "calls_per_send": self.calls_per_send,
-                "calls_per_cancel": self.calls_per_cancel, "act_from_et": f"{self.act_from_et:%H:%M:%S}",
-                "watch_until_et": f"{self.watch_until_et:%H:%M:%S}",
-                "arm_from_et": f"{self.arm_from_et:%H:%M:%S}", "arm_until_et": f"{self.arm_until_et:%H:%M:%S}"}
+        """What the Arm dialog shows and the click confirms. With the early rest on it names its time,
+        so the Arm click confirms it."""
+        out = {"orders_per_pick": self.orders_per_pick, "orders_per_day": self.orders_per_day,
+               "calls_per_minute": self.calls_per_minute, "calls_per_send": self.calls_per_send,
+               "calls_per_cancel": self.calls_per_cancel, "act_from_et": f"{self.act_from_et:%H:%M:%S}",
+               "watch_until_et": f"{self.watch_until_et:%H:%M:%S}",
+               "arm_from_et": f"{self.arm_from_et:%H:%M:%S}", "arm_until_et": f"{self.arm_until_et:%H:%M:%S}"}
+        if self.early_rest_on and self.early_rest_et is not None:
+            out["early_rest_et"] = f"{self.early_rest_et:%H:%M:%S}"
+        return out
 
 
 def _val(block: Mapping, key: str) -> Any:
@@ -75,7 +91,8 @@ def armed_rules_from(raw: Mapping) -> ArmedRules:
             chase_quote_tries=int(_val(a, "chase_quote_tries")),
             chase_retry_seconds=float(_val(a, "chase_retry_seconds")),
             **{k: float(_val(a, k)) for k in ("warm_up_seconds_before", "fast_every_seconds", "fast_from_seconds",
-                                              "fast_until_seconds") if k in a})
+                                              "fast_until_seconds", "early_rest_max_age_seconds") if k in a},
+            early_rest_et=time.fromisoformat(_val(a, "early_rest_et")) if "early_rest_et" in a else None)
     except (KeyError, TypeError, ValueError) as e:
         raise ValueError(f"playbook armed: {type(e).__name__}: {e}") from e
     if not (r.arm_from_et < r.arm_until_et <= r.act_from_et < r.watch_until_et):
@@ -84,8 +101,11 @@ def armed_rules_from(raw: Mapping) -> ArmedRules:
            r.chase_quote_tries) < 1 \
             or r.every_seconds <= 0 or r.end_grace_seconds <= 0 or r.clock_ahead_seconds <= 0 \
             or r.chase_retry_seconds <= 0 or r.warm_up_seconds_before < 0 \
-            or not 0 < r.fast_every_seconds <= r.every_seconds or r.fast_from_seconds > r.fast_until_seconds:
+            or not 0 < r.fast_every_seconds <= r.every_seconds or r.fast_from_seconds > r.fast_until_seconds \
+            or r.early_rest_max_age_seconds <= 0:
         raise ValueError("playbook armed: a number is out of range")
+    if r.early_rest_et is not None and not r.arm_until_et <= r.early_rest_et < r.act_from_et:
+        raise ValueError("playbook armed: early_rest_et must be from arm_until_et to before act_from_et")
     return r
 
 

@@ -82,9 +82,10 @@ NO_FIRST_MINUTE = "no first minute yet"
 
 # Brief 32 item 1: the plan's other switches, said on or off in the start lines. Names only, so the
 # shadow imports no order code (plan_entries.BUTTONS_FLAG, plan_flat.FLAT_FLAG, plan_auto's
-# AUTO_FLAG, FLIP_FLAG and CHASE_FLAG; tests/test_opening_plan_shadow_says_more.py checks they match).
+# AUTO_FLAG, FLIP_FLAG, CHASE_FLAG and EARLY_FLAG; tests/test_opening_plan_shadow_says_more.py checks
+# they match).
 PLAN_SWITCHES = ("EDGE_TRADER_PLAN_BUTTONS", "EDGE_TRADER_PLAN_FLAT", "EDGE_TRADER_PLAN_AUTO",
-                 "EDGE_TRADER_PLAN_AUTO_FLIP", "EDGE_TRADER_PLAN_AUTO_CHASE")
+                 "EDGE_TRADER_PLAN_AUTO_FLIP", "EDGE_TRADER_PLAN_AUTO_CHASE", "EDGE_TRADER_PLAN_EARLY_REST")
 # Brief 32 item 2: the count lines. "window" is the minute of the line that covers the whole window.
 SUMMARY, TAPE_SUMMARY, WINDOW = "summary", "tape_summary", "window"
 MAX_REASONS = 10                # distinct tape reasons kept per line; the rest count as "other"
