@@ -35,7 +35,11 @@ These decide most review questions:
    row the user's for the day, and the plan never acts on it again (`PlanDesk._put_click`). Its
    capped chase (Step 8, `EDGE_TRADER_PLAN_AUTO_CHASE=1`) sends, for a pick already at or past its
    trigger, one 1-share limit entry at the trigger plus the cap with its stop attached, once per
-   pick a day; the plan cancels it like its other entries. Like Place, they never take the other
+   pick a day; the plan cancels it like its other entries. With its early rest on
+   (`EDGE_TRADER_PLAN_EARLY_REST=1`; Ash's go 2026-12-02 15:28:41 UTC, time 09:30:59 picked
+   15:43:23 UTC) it sends the same entry from 09:30:59 ET on the first minute so far from Edge
+   Scanner's trade prints, so it rests before the minute ends; the 09:30 bar then moves it only
+   through Step 7's re-level. Like Place, they never take the other
    side of a name the user trades by hand (brief 25, `companion/plan_side.py`). When the user takes
    the other side of a name after the plan's own entry already rests there, the plan cancels that
    unfilled entry (Step 6's cancel, once per order) and leaves the pick for the day; it never cancels

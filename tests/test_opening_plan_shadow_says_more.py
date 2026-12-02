@@ -375,7 +375,8 @@ def test_the_switch_line_says_on_or_off_and_no_other_value(no_start_line):
            "EDGE_TRADER_PLAN_AUTO_CHASE": "yes", "EDGE_SCANNER_URL": URL, "SCHWAB_APP_SECRET": "not-a-real-secret"}
     lines = shadow.start_lines(env)
     assert lines[1] == ("opening plan switches: EDGE_TRADER_PLAN_BUTTONS on, EDGE_TRADER_PLAN_FLAT on, "
-                        "EDGE_TRADER_PLAN_AUTO off, EDGE_TRADER_PLAN_AUTO_FLIP off, EDGE_TRADER_PLAN_AUTO_CHASE off")
+                        "EDGE_TRADER_PLAN_AUTO off, EDGE_TRADER_PLAN_AUTO_FLIP off, EDGE_TRADER_PLAN_AUTO_CHASE off, "
+                        "EDGE_TRADER_PLAN_EARLY_REST off")
     assert not any(v in "\n".join(lines) for v in ("not-a-real-secret", URL, "yes"))
 
 
@@ -383,7 +384,7 @@ def test_the_switch_names_are_the_apps_own():
     from companion import plan_entries, plan_flat
     from companion import plan_auto
     assert shadow.PLAN_SWITCHES == (plan_entries.BUTTONS_FLAG, plan_flat.FLAT_FLAG, plan_auto.AUTO_FLAG,
-                                    plan_auto.FLIP_FLAG, plan_auto.CHASE_FLAG)
+                                    plan_auto.FLIP_FLAG, plan_auto.CHASE_FLAG, plan_auto.EARLY_FLAG)
 
 
 def test_main_writes_the_shadow_lines_to_companion_log_after_logging_is_set_up(tmp_path, monkeypatch):

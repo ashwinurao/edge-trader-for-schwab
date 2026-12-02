@@ -61,6 +61,19 @@ follows the real entry and the engine makes no fill estimate: it says would_plac
 rests, would_flip on each reading past the flip line while the entry rests untriggered, and
 would_cancel while an unfilled entry rests past its time. Without it the engine behaves exactly as before (the shadow and the replay).
 Each no_action is said once per pick until its reason changes, so the log stays readable.
+
+The early rest (Ash, Edge Trader project thread "Rest opening entries before the bell", 2026-12-02:
+"yes, build that" at 15:28:41 UTC, and "09:30:59" on the card at 15:43:23 UTC). Only the armed plan
+asks for it, by putting `early_rest_max_age_s` in the reading (companion/plan_auto/executor.py does
+that from armed.early_rest_et to 09:31:00 ET with EDGE_TRADER_PLAN_EARLY_REST=1). Then a pick with
+no final range but with `early` (its `high` and `low` are the first minute so far, from Edge
+Scanner's trade prints, as of `early_as_of`) is decided as if that range were final: the same side,
+calm, size and order rules, and a would_place that carries `early`. Not when the range so far is
+older than `early_rest_max_age_s`, nor once the near trigger has traded (the range is behind the
+price): the pick waits for the 09:30 bar as before. After the entry rests nothing more is early: the
+09:30 bar moves it only by Step 7's re-level, when that is on; otherwise the entry stays on the range
+so far (the 2026 study, ov-research early_rest/README.md: the far side moves in the last seconds in
+about 2% of picks, and keeping the stop and shares changes the total by under 1R).
 """
 from __future__ import annotations
 
@@ -105,6 +118,8 @@ DISPUTED_WORKING_WHY = ("the snapshot's 09:30 bar changed by more than a cent; t
 RELEVEL_REFUSED = "relevel_refused"        # Step 7: the re-level limit is used
 RELEVEL_TRADED = "relevel_traded"          # Step 7: the new range's trigger already traded
 RANGE_AFTER_FILL = "range_after_fill"      # Step 7: the range changed after a fill; the stop stays
+EARLY_OLD = "early_range_old"              # early rest: the range so far is too old to rest on
+EARLY_THROUGH = "early_through"            # early rest: the near trigger has traded; wait for the bar
 
 
 @dataclass(frozen=True)
@@ -319,10 +334,16 @@ def _decide_pick(st: dict, out: list, pick: Mapping, reading: Mapping, day: date
             _say(st, out, sym, RANGE_DISPUTED, DISPUTED_WHY, now, seen)
         return
     high, low = _dec(pick.get("high")), _dec(pick.get("low"))
+    early = False
+    if not pick.get("final") and pick.get("early") and high is not None and low is not None:
+        ok = _early_ok(st, out, sym, pick, reading, now, bar_end, seen)
+        if ok is False:
+            return                         # said why: the range so far is too old
+        early = bool(ok)
     if high is None or low is None:
         _say(st, out, sym, NO_RANGE, "no first-minute range yet", now, seen)
         return
-    if not pick.get("final"):
+    if not pick.get("final") and not early:
         if (now - bar_end).total_seconds() >= rules.range_final_wait_seconds:
             ps["state"] = DONE
             _say(st, out, sym, RANGE_NOT_FINAL, f"range not final {rules.range_final_wait_seconds:g} s "
@@ -331,6 +352,10 @@ def _decide_pick(st: dict, out: list, pick: Mapping, reading: Mapping, day: date
             _say(st, out, sym, WAITING_RANGE, "the first minute is not final yet", now, seen)
         return
     if high <= low:
+        if early:
+            _say(st, out, sym, ZERO_WIDTH, f"early rest: the first minute so far has no width (high {high}, "
+                 f"low {low}); the plan waits for the 09:30 bar", now, seen)
+            return
         ps["state"] = DONE
         _say(st, out, sym, ZERO_WIDTH, f"the first minute has no width (high {high}, low {low}); "
              "no order today", now, seen)
@@ -353,6 +378,10 @@ def _decide_pick(st: dict, out: list, pick: Mapping, reading: Mapping, day: date
     side = "long" if up < down else "short"
     if calm and side == "long":
         trig = order_for("long", high, low, risk, rules)["trigger"]
+        if last >= trig and early:
+            _say(st, out, sym, EARLY_THROUGH, f"early rest: the last trade {last} is at or past the long trigger "
+                 f"{trig} of the range so far; the plan waits for the 09:30 bar", now, seen)
+            return
         if last >= trig:
             ps["state"] = DONE
             _say(st, out, sym, CALM_LONG_BREAK, f"calm day: the first break was long (last {last} at or past "
@@ -363,7 +392,17 @@ def _decide_pick(st: dict, out: list, pick: Mapping, reading: Mapping, day: date
         return
     risk_used = risk                       # calm or not: shorts and (not calm) longs at the full risk
     o = order_for(side, high, low, risk_used, rules)
+    if early and _sign(side) * (last - o["trigger"]) >= 0:
+        # The price is already through the range so far: that range is behind. Wait for the bar.
+        _say(st, out, sym, EARLY_THROUGH, f"early rest: the last trade {last} is at or past the {side} trigger "
+             f"{o['trigger']} of the range so far; the plan waits for the 09:30 bar", now, seen)
+        return
     if o["shares"] < 1:
+        if early:
+            # A wider final bar can only lower the shares, but the bar decides the day, not the range so far.
+            _say(st, out, sym, NO_SHARES, f"early rest: risk ${risk_used} is less than one share's risk "
+                 f"(${o['rps']}) on the range so far; the plan waits for the 09:30 bar", now, seen)
+            return
         ps["state"] = DONE
         _say(st, out, sym, NO_SHARES, f"risk ${risk_used} is less than one share's risk (${o['rps']}); "
              "no order today", now, seen)
@@ -372,10 +411,35 @@ def _decide_pick(st: dict, out: list, pick: Mapping, reading: Mapping, day: date
     why = f"{side}: the last trade {last} is nearer the {'high' if side == 'long' else 'low'}"
     if calm:
         why += "; calm day: shorts only, full risk"
-    _act(st, out, sym, "would_place", why, **_order_out(o), calm=calm, risk_used=_f(risk_used), **seen)
+    extra = {}
+    if early:
+        as_of = pick.get("early_as_of")
+        why += (" (early rest on the first minute so far"
+                + (f", to {as_of.astimezone(ET):%H:%M:%S.%f}"[:-3] + " ET)" if isinstance(as_of, datetime) else ")"))
+        extra = {"early": True, "range": _range_out(high, low)}
+    _act(st, out, sym, "would_place", why, **_order_out(o), calm=calm, risk_used=_f(risk_used), **extra, **seen)
     if entry is None:
         _on_price(st, out, sym, ps, last, now, rules, seen)
     # With a real entry nothing is estimated: the next reading's entry says what Schwab has.
+
+
+def _early_ok(st: dict, out: list, sym: str, pick: Mapping, reading: Mapping, now: datetime,
+              bar_end: datetime, seen: dict) -> Optional[bool]:
+    """True when this reading may rest the pick's entry on the first minute so far (the early rest,
+    module docstring). False, having said why, when the range so far is too old. None with no early
+    rest asked (`early_rest_max_age_s` missing) or from 09:31:00: the usual waiting rules speak."""
+    max_age = reading.get("early_rest_max_age_s")
+    if max_age is None or now >= bar_end:
+        return None
+    as_of = pick.get("early_as_of")
+    age = (now - as_of).total_seconds() if isinstance(as_of, datetime) else None
+    if age is None or age > float(max_age):
+        _say(st, out, sym, EARLY_OLD, "early rest: the first minute so far is "
+             + ("of no known time" if age is None else f"{age:.2f} s old")
+             + f" (limit {float(max_age):g} s); the plan waits for the 09:30 bar", now,
+             {**seen, "early_age_s": None if age is None else round(age, 3)})
+        return False
+    return True
 
 
 def _follow(ps: dict, entry: Mapping, pick: Mapping, reading: Mapping, rules: Rules) -> None:

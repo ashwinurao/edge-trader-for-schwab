@@ -22,6 +22,17 @@ Each step, from armed.act_from_et (09:31:00 ET) while armed:
    is not clear on one name (brief 25) is that pick's own wait: the other picks go on. First in
    the step, before any send, flip, re-level or chase: a plan entry resting on the other side of
    the user's own trades on its name is cancelled and the pick left (brief 30, beside.py).
+With the early rest on (EDGE_TRADER_PLAN_EARLY_REST=1; Ash, Edge Trader project thread "Rest opening
+entries before the bell", 2026-12-02 15:28:41 UTC "yes, build that", and his card pick "09:30:59" at
+15:43:23 UTC) the steps start at armed.early_rest_et instead. From then until 09:31:00 ET each pick
+with no final 09:30 bar but with the tape's first minute so far (Edge Scanner's trade prints, tape.py
+`so_far`) gets that range as its high and low, marked `early`, and the reading carries
+armed.early_rest_max_age_seconds: the engine rests the entry on it when it is that fresh and the
+near trigger has not traded (engine.py, the early rest). The send is the usual would_place, through
+the same handler, desk and refusals, so the entry is at Schwab when 09:31:00 comes instead of about
+a second after. From 09:31:00 nothing is early: the entry is followed like any other, and the 09:30
+bar moves it only through Step 7's re-level when that switch is on.
+
 5. At the watch end the engine says would_cancel for each unfilled plan entry; once none is left
    the plan disarms ("the fast watch ended"). The arm ends at the latest end_grace_seconds later;
    if the cancels were still waiting on an old order list, the disarm says how many entries were
@@ -51,6 +62,7 @@ import re
 import threading
 import time as _time
 from collections import Counter, deque
+from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
@@ -63,7 +75,7 @@ from starlette.concurrency import run_in_threadpool
 from .. import break_entry, netlog, plan_entries, plan_flat, plan_size
 from ..opening_plan import engine
 from ..opening_plan.engine import ET
-from . import AUTO_FLAG, BUTTONS_FLAG, SCANNER_URL, enabled
+from . import AUTO_FLAG, BUTTONS_FLAG, EARLY_FLAG, SCANNER_URL, enabled, switch_on
 from . import burst, warm
 from .arming import Arming, Facts, armed_rules_from, refusals
 from .beside import ARM_TEXT as BESIDE_ARM_TEXT, Beside
@@ -77,7 +89,8 @@ OUT_DIR = Path("data/opening_plan/auto")
 PLAYBOOK_FILE = Path(__file__).resolve().parent.parent / "opening_plan" / "playbook.json"
 # Only for a tape pick that is not a dict (the tape's own picks are dicts: tape.py reading_from).
 KNOWN_KEYS = ("rank", "last", "last_at", "fresh_at", "bid", "ask", "quote_at", "high", "low", "final", "from",
-              "range_changed", "range_disputed")
+              "range_changed", "range_disputed", "so_far")
+EARLY_FROM = "range so far"        # the pick's `from` while the early rest uses the first minute so far
 IDLE_SECONDS = 1.0                 # the longest sleep while not armed (an Arm click wakes it)
 ACTION_KINDS = ("would_place", "would_cancel", "would_flip", "would_relevel")
 NOT_ON = {"would_flip": "flip is not on: the entry stays",
@@ -226,6 +239,10 @@ class AutoPlan:
             # Step 8: a chase after Schwab rejected the entry as already through is the pick's second
             # order (architect's review 3 of PR #25, must 1; companion/plan_auto/chase.py).
             self.armed_rules = armed_with_chase(self.armed_rules, playbook, flips)
+        if switch_on(EARLY_FLAG, env) and self.armed_rules.early_rest_et is not None:
+            # The early rest (Ash, 2026-12-02): its own switch, off by default. The Arm dialog's bounds
+            # then name its time, so the Arm click confirms it.
+            self.armed_rules = replace(self.armed_rules, early_rest_on=True)
         self.arming = Arming(self.armed_rules)
         # Guards the fields below. Never held across a call to Schwab or Edge Scanner.
         self._lock = threading.Lock()
@@ -639,9 +656,27 @@ class AutoPlan:
             picks.append(p)
         er = {"received": received, "risk": self.risk, "calm": self.calm, "picks": picks,
               "no_picks_why": "the open tape names no picks yet"}
+        if self._early_window(now):
+            er["early_rest_max_age_s"] = self.armed_rules.early_rest_max_age_seconds
+            for p in picks:
+                so = p.get("so_far")
+                if p.get("final") or not isinstance(so, Mapping) or p.get("hold"):
+                    continue
+                p.update(high=so.get("high"), low=so.get("low"), early=True, early_as_of=_when(so.get("as_of")),
+                         **{"from": EARLY_FROM})
         with self._lock:
             self.last_reading = {"received": received, "ok": ok, "seq": _get(reading, "seq") if reading else None}
         return er
+
+    def _early_window(self, now: datetime) -> bool:
+        """The early rest's window: from armed.early_rest_et to the 09:30 bar's end (act_from_et), with
+        its switch on."""
+        r = self.armed_rules
+        if not r.early_rest_on or r.early_rest_et is None:
+            return False
+        day = now.astimezone(ET).date()
+        return (datetime.combine(day, r.early_rest_et, tzinfo=ET) <= now
+                < datetime.combine(day, r.act_from_et, tzinfo=ET))
 
     def _for_engine(self, sym: str, entry: dict, left: Mapping) -> dict:
         state = entry.get("state")
@@ -743,7 +778,7 @@ class AutoPlan:
             return False
         self._poll_hold(now, snap)
         day = now.astimezone(ET).date()
-        act_from = datetime.combine(day, self.armed_rules.act_from_et, tzinfo=ET)
+        act_from = datetime.combine(day, self.armed_rules.act_start(), tzinfo=ET)
         if now < act_from:
             self._warm(now, act_from, snap)
             return False
@@ -858,11 +893,15 @@ class AutoPlan:
         all 5"), every_seconds otherwise, and never past act_from itself, so the first reading comes at
         09:31:00."""
         r, now = self.armed_rules, self._now()
-        act_from = datetime.combine(now.astimezone(ET).date(), r.act_from_et, tzinfo=ET)
+        day = now.astimezone(ET).date()
+        act_from = datetime.combine(day, r.act_from_et, tzinfo=ET)
         since = (now - act_from).total_seconds()
         wait = r.fast_every_seconds if r.fast_from_seconds <= since < r.fast_until_seconds else r.every_seconds
-        if since < 0:
-            wait = min(wait, -since)
+        # Never past act_from, nor past the early rest's start when it is on: a reading comes at each.
+        for start in {act_from, datetime.combine(day, r.act_start(), tzinfo=ET)}:
+            ahead = (start - now).total_seconds()
+            if ahead > 0:
+                wait = min(wait, ahead)
         return max(wait, 0.001)
 
     def _burst_group(self, acts: list[dict]) -> list[dict]:
@@ -1028,6 +1067,14 @@ class AutoPlan:
                 "that has not filled, and wait for Schwab to confirm.",
                 # Brief 30: part of the armed plan, no switch of its own; the Arm click confirms it.
                 BESIDE_ARM_TEXT] + self.registry.arm_texts(self.env, self.rules)
+        if self.armed_rules.early_rest_on:
+            will.insert(1, f"Early rest, from {self.armed_rules.early_rest_et:%H:%M:%S} ET: when a pick's first minute so "
+                        "far (Edge Scanner's trade prints) is at most "
+                        f"{self.armed_rules.early_rest_max_age_seconds:g} s old and its near trigger has not traded, "
+                        "send that entry on the range so far, so it rests at Schwab before "
+                        f"{self.armed_rules.act_from_et:%H:%M:%S}. Its stop and shares stay on that range; "
+                        + ("the 09:30 bar re-levels it once if the range moved by more than a cent."
+                           if "would_relevel" in kinds else "the 09:30 bar does not move it."))
         # Name each step that is not on (Step 8 engineer, 2026-11-13: with only the chase on, the
         # old line dropped "flip" too).
         off = [w for w, kind in (("flip", "would_flip"), ("chase", PAST_TRIGGER)) if kind not in kinds]

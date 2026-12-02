@@ -17,6 +17,11 @@ newest reading in memory and GET /api/v2/ov-picks/open-tape serves it:
 `bars` holds every 09:30 ET bar Edge Scanner has seen per ticker, in the order seen: the
 snapshot's minute bar once it is the 09:30 bar, and the recorder's 09:30 bars request.
 
+Since Edge Scanner PR #54 the answer also has `so_far` {t0, t1, ms, from, symbols: {T: {o, h, l, c,
+n, first, last, newest}}, missing} (or null): the first minute's high and low so far, from every
+trade print the recorder asked Alpaca for while the minute forms (scanner/first_minute_range.py).
+`t0` is when that request began: every print stamped before it was asked for.
+
 The rules (one place, used by the live reader EsTape AND by replay.py):
 - picks: the tickers in rank order, without the reference (SPY).
 - `last`, `last_at`: the newest trade's price and its own time. `fresh_at`: the newer of the
@@ -33,6 +38,10 @@ The rules (one place, used by the live reader EsTape AND by replay.py):
   request, with `range_changed` against the first version when it differs (architect's review 1
   of brief 15, 2026-11-13). Versions that differ only in volume, count or vwap change nothing.
 - `feed_age`: received minus the newest trade or quote time of the reference symbol, in seconds.
+- `so_far`: the pick's first minute so far, {high, low, n, as_of, answer_at}: `as_of` is the
+  request's `t0`, `answer_at` its `t1`. Only from a `so_far` of the reading's own day with a high
+  and low; never a range by itself (`high`, `low` and `final` stay the 09:30 bar's). The armed plan's
+  early rest uses it (companion/plan_auto/executor.py, EDGE_TRADER_PLAN_EARLY_REST).
 - `received`: when the answer was in hand (live: Edge Trader's clock; replay: the line's `t1`).
 
 What is not confirmed: whether the snapshot's minute bar can change after it first shows the 09:30
@@ -50,7 +59,7 @@ The reading (a plain dict, the engine's input plus the tape's own fields):
     feed_age                   received minus feed_at, in seconds
     picks                      [{symbol, rank, last, last_at, fresh_at, bid, ask, quote_at,
                                  high, low, final, from, range_seen, range_changed,
-                                 range_disputed}]
+                                 range_disputed, so_far}]
     no_picks_why               why picks is empty
 
 `usable(reading, rules, now=None) -> (ok, why)` says whether a price-based action may use it.
@@ -238,11 +247,33 @@ def _reading_from(body: Any, received: datetime, bar_start_et: time) -> dict:
         r["feed_age"] = _secs(received, r["feed_at"])
     tickers = [str(t) for t in body.get("tickers") or [] if t != ref]
     all_bars = body.get("bars") if isinstance(body.get("bars"), Mapping) else {}
+    ranges = _so_far(body.get("so_far"))
     for rank, ticker in enumerate(tickers, start=1):
-        r["picks"].append(_pick(ticker, rank, symbols.get(ticker), all_bars.get(ticker), today, bar_start_et))
+        p = _pick(ticker, rank, symbols.get(ticker), all_bars.get(ticker), today, bar_start_et)
+        p["so_far"] = ranges.get(ticker)
+        r["picks"].append(p)
     if not r["picks"]:
         r["no_picks_why"] = "the open tape names no picks for today"
     return r
+
+
+def _so_far(block: Any) -> dict:
+    """{ticker: {high, low, n, as_of, answer_at}} from the answer's `so_far` (Edge Scanner PR #54),
+    or {}. The tape answers `so_far` only for its own day, which reading_from has checked."""
+    if not isinstance(block, Mapping) or not isinstance(block.get("symbols"), Mapping):
+        return {}
+    as_of, answer_at = _stamp(block.get("t0")), _stamp(block.get("t1"))
+    if as_of is None:
+        return {}
+    out = {}
+    for ticker, r in block["symbols"].items():
+        if not isinstance(r, Mapping):
+            continue
+        high, low = _num(r.get("h")), _num(r.get("l"))
+        if high is None or low is None or low <= 0 or high < low:
+            continue
+        out[str(ticker)] = {"high": high, "low": low, "n": r.get("n"), "as_of": as_of, "answer_at": answer_at}
+    return out
 
 
 def _trade_quote_times(snap: Any) -> tuple[Optional[datetime], Optional[datetime]]:
