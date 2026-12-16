@@ -58,7 +58,7 @@ from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
-from . import break_entry, chase_entry, plan_price, plan_side, plan_size, send_gate, trading
+from . import break_entry, chase_entry, plan_price, plan_side, plan_size, schwab_blocks, send_gate, trading
 from .orders import LIVE
 from .pnl import ET
 
@@ -162,8 +162,10 @@ class PlanDesk:
                  hold: Optional[Callable[[], str]] = None,
                  positions: Optional[Callable[[], Mapping]] = None,
                  positions_fresh: Optional[Callable[[], bool]] = None,
-                 prices: Optional[Callable[[list], Mapping]] = None) -> None:
-        """`orders_fresh` says whether the poller's order list is fresh (Poller._fresh("orders_today")).
+                 prices: Optional[Callable[[list], Mapping]] = None,
+                 blocks: Optional[schwab_blocks.NameBlocks] = None) -> None:
+        """`blocks` holds the names Schwab takes no online opening order for today
+        (companion/schwab_blocks.py); register() hands it the opening probe's previews. `orders_fresh` says whether the poller's order list is fresh (Poller._fresh("orders_today")).
         `stage` is the playbook's size stage (companion/plan_size.py, Step 9); the default is 1 share.
         `hold` returns why no new entry may go now, or "" (see add_hold). `positions` returns the
         poller's net shares per name and `positions_fresh` whether that read is fresh
@@ -189,6 +191,7 @@ class PlanDesk:
         self._chase_waits: dict[str, dict] = {}
         self._rejects: dict[str, dict[str, bool]] = {}
         self._holds: list[Callable[[], str]] = [hold] if hold is not None else []
+        self._blocks = blocks or schwab_blocks.NameBlocks()
 
     # ---- holds: no new entry while something else runs --------------------------------------
 
@@ -348,6 +351,9 @@ class PlanDesk:
         held = self.held()
         if held:
             return held
+        why = self._schwab_block(ticker)
+        if why:
+            return why
         if not self._armed():
             return "ARM is off. Arm entries on the dashboard first."
         if not self._market_open():
@@ -427,6 +433,7 @@ class PlanDesk:
             # second review of PR #19).
             o = self._order(rec, orders)
             if o is not None:
+                self._note_block(o)
                 d = self._describe(o)
                 out.update(order_status=d["order_status"], filled=d["filled"], resting=d["resting"],
                            order_text=d["text"])
@@ -437,6 +444,7 @@ class PlanDesk:
         if o is None:
             out["text"] = out["text"] or "Sent. Waiting for Schwab's order list to show it."
             return out
+        self._note_block(o)
         d = self._describe(o)
         out.update(order_status=d["order_status"], filled=d["filled"], resting=d["resting"], done=d["ended"],
                    text=d["text"])
@@ -488,6 +496,24 @@ class PlanDesk:
         """Take control (Ash, 2026-11-18 13:40:22 UTC): the plan leaves a taken pick alone today."""
         return f"You took {ticker}: the plan leaves it to you. Give it back to use these buttons." \
             if rec.get("taken") else ""
+
+    def _schwab_block(self, ticker: str) -> str:
+        """Schwab said it takes no online opening order for this name today (a preview's reject or a
+        rejected order's words; companion/schwab_blocks.py): the refusal, or "". Ash's card pick "All
+        three fixes", Edge Trader project thread, 2026-12-16 21:54:50 UTC (CBRS at that day's open)."""
+        said = self._blocks.why(ticker, self._now())
+        return schwab_blocks.refusal(ticker, said) if said else ""
+
+    def _note_block(self, o: Mapping) -> None:
+        """A rejected order whose words say the name can't be opened online blocks the name today."""
+        if o.get("status") != "REJECTED" or not o.get("statusDescription"):
+            return
+        for leg in o.get("orderLegCollection") or []:
+            sym = str((leg.get("instrument") or {}).get("symbol") or "").upper().strip()
+            if sym and self._blocks.note(sym, o.get("statusDescription"), self._now()):
+                log.warning("OPENING PLAN %s blocked for today: Schwab rejected order %s: %s", sym,
+                            o.get("orderId"), str(o.get("statusDescription"))[:200])
+                return
 
     def _place_refusal(self, view, ticker, side, rec, entry, orders, blocked, fresh: bool = True) -> str:
         state = entry["state"]
@@ -823,7 +849,30 @@ class PlanDesk:
             if why:
                 self._put(ticker, state=NONE, order_id=None, text=f"Cancelled the {old.lower()} entry. {why}")
                 return self._refuse(ticker, f"Cancelled the {old.lower()} entry. {why}", cancel=c)
-        return {**self._send(ticker, new, req), "cancel": c}
+        # The open of 2026-12-16: ORCL broke the other way, Ash's Flip cancelled the short, then
+        # refused the long because the ask was already past its level, and placed nothing. A flip
+        # comes when the price has crossed back, so the new side is often through by the send. As
+        # the armed plan's send does (limit_guards, change 2 of Ash's "do all 5"): through the level
+        # but not past its limit, it goes as a LIMIT at the limit with its stop attached; past the
+        # limit it is refused and the words say Chase (Ash's card pick "All three fixes", Edge
+        # Trader project thread, 2026-12-16 21:54:50 UTC).
+        with break_entry.limit_guards():
+            r = self._send(ticker, new, req)
+        if not r.get("ok"):
+            # Only a send that left nothing live (_send set the row NONE) says so; an unclear answer
+            # keeps _send's own words ("the order MAY be live").
+            with self._lock:
+                nothing = (self._load().get(ticker) or {}).get("state") == NONE
+                if nothing:
+                    text = (f"Cancelled the {old.lower()} entry. The {new.lower()} was not sent: "
+                            f"{str(r.get('error') or r.get('status') or 'no answer').rstrip('.')}. Nothing rests "
+                            f"on {ticker} now: use Chase {new.lower()} to enter at the price.")
+                    self._put(ticker, text=text)
+            log.warning("OPENING PLAN flip %s: cancelled the %s entry, the %s was not sent: %s", ticker,
+                        old.lower(), new.lower(), str(r.get("error") or r.get("status") or "no answer")[:300])
+            if nothing:
+                return {**r, "error": text, "cancel": c}
+        return {**r, "cancel": c}
 
     # ---- the size switch (Ash, 2026-11-18 22:34:51 UTC) --------------------------------------
 
@@ -944,8 +993,8 @@ class PlanDesk:
     def chase(self, ticker: str, side: str, expected: Any) -> dict:
         """Chase (Ash, 2026-11-18 14:01:28 UTC): the price is past the entry and nothing filled, so
         cancel the resting entry (if one rests), confirm it with nothing filled, and send a
-        LIMIT 0.1% past the price (break_entry.chase_levels; a stop-limit at the price if the price
-        is back inside it by the send, break_entry.make_plan), its stop still the 09:30 minute's
+        LIMIT 0.1% past the price (break_entry.chase_levels), always a LIMIT with its stop attached,
+        also when the price is back inside by the send (break_entry.make_plan), its stop still the 09:30 minute's
         other side. "Chase again" is the same click on the chase order. Shares: the
         plan's shares for the side, made smaller so the dollar risk does not grow (the stop is
         farther away), never more; then the size stage (1 share at the test stage).
@@ -1076,6 +1125,9 @@ class PlanDesk:
             return "ARM is off on the dashboard.", "", ""
         if not self._market_open():
             return "The market is closed.", "", ""
+        why = self._schwab_block(ticker)
+        if why:
+            return why, "", ""                       # the plan leaves the pick for the day
         if not fresh:
             return ORDERS_OLD, WAIT_ALL, ""
         if blocked is None:
@@ -1461,7 +1513,10 @@ class PlanDesk:
     def _swap_send_refusal(self, ticker: str, blocked: Optional[set]) -> str:
         """The click's send rules that are not about Step 2's row (the tape's own tests replace
         those, brief 16 item 5) or about the user's own trades on the name (_swap_side, brief 25):
-        ARM, regular hours, an unclear order."""
+        ARM, regular hours, an unclear order, a name Schwab takes no online opening order for."""
+        why = self._schwab_block(ticker)
+        if why:
+            return why
         if not self._armed():
             return "ARM is off on the dashboard."
         if not self._market_open():
@@ -1910,6 +1965,9 @@ class PlanDesk:
             return "ARM is off on the dashboard.", "", ""
         if not self._market_open():
             return "The market is closed.", "", ""
+        why = self._schwab_block(ticker)
+        if why:
+            return why, "", ""                       # the plan leaves the pick for the day
         if not fresh:
             return ORDERS_OLD, WAIT_ALL, ""
         if blocked is None:
@@ -2165,8 +2223,10 @@ def register(app, trader, poller, guard, demo: bool = False, env: Mapping[str, s
                         prices=plan_price.demo(now, env.get(plan_price.DEMO_ENV)))
         desk._mem = {desk._key(): recs}
     else:
+        rates = getattr(app.state, "preview_rates", None)
         desk = PlanDesk(trader, view, poller._merged_orders, flips, now=now,
                         orders_fresh=lambda: poller._fresh("orders_today"), stage=stage,
+                        blocks=schwab_blocks.NameBlocks(getattr(rates, "reject_texts", None)),
                         positions=lambda: plan_side.account_positions(poller.account),
                         positions_fresh=lambda: poller._fresh("account"),
                         prices=held_prices(poller, trader, env))

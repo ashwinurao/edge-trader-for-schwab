@@ -133,6 +133,9 @@ What to add:
   vendored chart library (`static/vendor/`, see its `VENDORED.md`). It imports no order code.
 - `companion/plan_entries.py`, `companion/plan_flat.py`: the plan's clicks (Place, Place all 4, Cancel,
   Flip, Chase, Take; Flat all, Flatten, Cancel stop), each through `Trader.submit` or `Trader.cancel_entry`.
+- `companion/schwab_blocks.py`: the names Schwab takes no online opening order for today, from a
+  preview's reject or a rejected order's words (`BLOCK_TEXTS`). The plan's clicks and the armed plan
+  refuse them. A new text joins `BLOCK_TEXTS` only once Schwab has been seen to send it.
 - `companion/plan_side.py`, `companion/plan_close.py`: the Opening plan beside your own trades on the
   same name (brief 25): which side you are on, which shares are the plan's (told apart by the plan's
   own stop and its 5% target), and Flat all's close of only the plan's shares, inside Trader's
