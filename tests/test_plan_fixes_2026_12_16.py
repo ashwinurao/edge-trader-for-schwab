@@ -149,6 +149,21 @@ def test_chase_refuses_a_blocked_name_before_any_quote(rig, monkeypatch):
     assert not r["ok"] and r["error"].startswith("Schwab takes no online") and called == []
 
 
+def test_the_routes_hand_the_desk_a_block_over_the_previews_reject_words(tmp_path):
+    """opening_plan/routes.py builds the block from the preview store's reject words; plan_entries.py
+    reads only that (the rates stay display only, brief 31)."""
+    from fastapi import FastAPI
+    from companion.opening_plan import routes as R
+    from companion.store import Store
+    rates = preview_rates.PreviewRates()
+    rates.add(preview_line("AAAA", "LONG", [BROKER_TEXT]), NOW)
+    app = FastAPI()
+    R.register(app, Store(tmp_path / "r.db"), lambda request: None, demo=True, get=lambda u, t: None, rates=rates)
+    blocks = app.state.schwab_blocks
+    assert isinstance(blocks, schwab_blocks.NameBlocks)
+    assert blocks.why("AAAA", NOW).startswith("Opening transactions") and blocks.why("CCCC", NOW) == ""
+
+
 # ---------------------------------------------------------------- 2. Flip when already through
 
 def test_flip_with_the_new_side_through_its_level_sends_a_limit_at_its_limit(rig, monkeypatch):

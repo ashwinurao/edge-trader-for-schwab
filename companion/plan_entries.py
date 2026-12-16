@@ -80,6 +80,9 @@ RED = "RED"              # a flip stopped: nothing more from this row today
 BUSY = (SENDING, FLIPPING)
 
 DONE_UNFILLED = {"CANCELED", "REJECTED", "EXPIRED"}
+# break_entry.make_plan's words for a price past an entry's limit (limit_guards): a Flip refused so
+# points to Chase (2026-12-16 review, Ash's card pick "All three fixes").
+PAST_LIMIT = "Price is past this entry's limit"
 # Schwab's word for an order it took but has not yet acknowledged. The 2026-11-24 open: the order
 # list read 0.1 s after the armed AAOI send showed it, and WORKING 1.4 s later; the plan read it as
 # unclear and disarmed (Ash's card pick "All four fixes", project thread, 2026-11-25 16:17:08 UTC).
@@ -165,7 +168,8 @@ class PlanDesk:
                  prices: Optional[Callable[[list], Mapping]] = None,
                  blocks: Optional[schwab_blocks.NameBlocks] = None) -> None:
         """`blocks` holds the names Schwab takes no online opening order for today
-        (companion/schwab_blocks.py); register() hands it the opening probe's previews. `orders_fresh` says whether the poller's order list is fresh (Poller._fresh("orders_today")).
+        (companion/schwab_blocks.py); register() hands it the one opening_plan/routes.py built over the
+        previews' reject words (never their rates: those stay display only, brief 31). `orders_fresh` says whether the poller's order list is fresh (Poller._fresh("orders_today")).
         `stage` is the playbook's size stage (companion/plan_size.py, Step 9); the default is 1 share.
         `hold` returns why no new entry may go now, or "" (see add_hold). `positions` returns the
         poller's net shares per name and `positions_fresh` whether that read is fresh
@@ -859,10 +863,12 @@ class PlanDesk:
         with break_entry.limit_guards():
             r = self._send(ticker, new, req)
         if not r.get("ok"):
-            # Only a send that left nothing live (_send set the row NONE) says so; an unclear answer
-            # keeps _send's own words ("the order MAY be live").
+            # Only a send refused for a price past its limit, with nothing live (_send set the row
+            # NONE), points to Chase. Any other refusal keeps _send's own words (a price at the new
+            # side's stop is no chase; an unclear answer says "the order MAY be live").
+            err = str(r.get("error") or "")
             with self._lock:
-                nothing = (self._load().get(ticker) or {}).get("state") == NONE
+                nothing = (self._load().get(ticker) or {}).get("state") == NONE and PAST_LIMIT in err
                 if nothing:
                     text = (f"Cancelled the {old.lower()} entry. The {new.lower()} was not sent: "
                             f"{str(r.get('error') or r.get('status') or 'no answer').rstrip('.')}. Nothing rests "
@@ -2223,10 +2229,9 @@ def register(app, trader, poller, guard, demo: bool = False, env: Mapping[str, s
                         prices=plan_price.demo(now, env.get(plan_price.DEMO_ENV)))
         desk._mem = {desk._key(): recs}
     else:
-        rates = getattr(app.state, "preview_rates", None)
         desk = PlanDesk(trader, view, poller._merged_orders, flips, now=now,
                         orders_fresh=lambda: poller._fresh("orders_today"), stage=stage,
-                        blocks=schwab_blocks.NameBlocks(getattr(rates, "reject_texts", None)),
+                        blocks=getattr(app.state, "schwab_blocks", None),
                         positions=lambda: plan_side.account_positions(poller.account),
                         positions_fresh=lambda: poller._fresh("account"),
                         prices=held_prices(poller, trader, env))
