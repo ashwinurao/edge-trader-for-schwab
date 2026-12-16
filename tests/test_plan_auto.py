@@ -15,6 +15,7 @@ CCCC 0.15/0.65 = 0.231. So the sends go DDDD, AAAA, BBBB, CCCC. Each sends 1 sha
 """
 import copy
 import json
+import re
 import threading
 import time as _time
 from datetime import datetime, timedelta, timezone
@@ -1575,6 +1576,10 @@ def test_no_balance_reaches_the_armed_plans_log(rig):
     assert {"arm", "decision", "send_start", "send_answer", "leave", "row_check_skipped", "cancel_start",
             "cancel_answer", "disarm"} <= events
     text = (rig.tmp / "auto" / "2026-11-13.jsonl").read_text()
+    # Ticket ids are random uuid4 hex: main e84f1bd's check failed when one held "8765" (Docker
+    # tests, 2026-12-16 22:30 UTC). They are not amounts, so they are taken out before the search;
+    # every other field is still searched.
+    text = re.sub(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", "<uuid>", text)
     for n in tuple(BAL.values()) + EST_NUMBERS:
         for form in (f"{n}", f"{n:.1f}", f"{n:.0f}", f"{int(n)}", f"{n:,.2f}", f"{n:,.0f}"):
             assert form not in text
