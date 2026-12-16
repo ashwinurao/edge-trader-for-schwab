@@ -620,11 +620,13 @@ sends what it showed; a difference refuses). Nothing is automatic.
 - **Chase** (`PlanDesk.chase`, `POST /api/opening-plan/chase`): reads one Schwab quote; when the price is
   still past the entry it cancels the resting entry (if one rests) and waits until Schwab confirms it
   CANCELED with nothing filled, then sends an entry with its trigger at the ask (long) or bid (short)
-  and its limit 0.1% past that, at least one cent (`break_entry.chase_levels`). With the price still at
-  or through that trigger at the send, it goes as a LIMIT at the limit with the stop and target attached;
-  back inside the trigger, as a stop-limit there. (It was always a stop-limit at the ask or bid until
-  2026-11-25: Schwab rejected both HPE chases of the 2026-11-24 open, "the stop price must be ... below
-  the bid for sell stop orders"; Ash's card pick "All four fixes".) The stop stays at the
+  and its limit 0.1% past that, at least one cent (`break_entry.chase_levels`). It always goes as a
+  LIMIT at the limit with the stop and target attached, so it fills at the price or better and never
+  past the limit. (It was a stop-limit at the ask or bid until 2026-11-25: Schwab rejected both HPE
+  chases of the 2026-11-24 open, "the stop price must be ... below the bid for sell stop orders"; Ash's
+  card pick "All four fixes". Until 2026-12-16 a price back inside the trigger by the send still made
+  it a stop-limit, and Schwab rejected ORCL's chase so that morning; Ash's card pick "All three fixes",
+  2026-12-16 21:54:50 UTC.) The stop stays at the
   09:30 minute's other side. The plan's shares for the side are made smaller so the dollar risk does not
   grow (the stop is farther), never larger; then the size stage applies (1 share at the test stage). If
   the price is back inside, nothing is sent ("Use Place"). If by the send the price ran past the limit,
@@ -676,7 +678,12 @@ sends one request to Schwab when you click it; nothing is sent without a click.
   only then places the other side. Just before that send it checks again that Schwab's order list is
   fresh and that you are not on the other side of the name (below). If the cancel is not confirmed or anything
   filled, nothing new is placed, the row turns red and says what to check, and the row sends nothing
-  more that day. At most `max_flips_per_row` flips per row a day (3, in
+  more that day. When the price is already through the new side's level but not past its limit, the
+  new side goes as a LIMIT at its limit with its stop and target attached, as the armed plan's send
+  does. Past the limit nothing new is placed, and the row says "Nothing rests on T now: use Chase" for
+  that side. Every Flip that cancels and places nothing is written to the log. (Until 2026-12-16 a
+  Flip with the price through refused the new side and left nothing, as ORCL's did that morning;
+  Ash's card pick "All three fixes", 2026-12-16 21:54:50 UTC.) At most `max_flips_per_row` flips per row a day (3, in
   `companion/opening_plan/playbook.json`).
 
 **The 5% target (Ash, 2026-11-18 23:46:05 UTC, project thread: "when placing the order it should be
@@ -714,6 +721,19 @@ can differ.
 Place and Flip refuse, with the reason on the button, when entries are not armed, the market is closed,
 the 09:30 minute is not final, Edge Scanner's data is old, the calm flag is not known, an earlier order
 on the name is unclear, or the row already has an entry that is working, unclear or filled.
+
+**Names Schwab will not take online (2026-12-16).** When Schwab says it takes no online opening order
+for a name ("Opening transactions for this security must be placed with a broker", CBRS on
+2026-12-16), the name is blocked for the rest of the ET day (`companion/schwab_blocks.py`). Schwab can
+say it in two places: as a reject of one of the opening probe's or the new-name previews of the name,
+either side, or as the reason a sent order of the row was rejected. While blocked, Place, Flip, Chase
+and the armed plan (its send, flip and chase) send nothing for the name, and the button says "Schwab
+takes no online opening orders for T today. It said: ..." with Schwab's own words. A reject about the
+price, the account's own position or a manual review never blocks. Only texts Schwab has been seen to
+send are in `BLOCK_TEXTS`. The blocks are in memory: after a restart a preview's block comes back with
+the next probe window, and an order's with its next reject. The buying power the fit rule keeps for a
+blocked name is not given to the other picks (a sizing change, not part of this fix). Ash's card pick
+"All three fixes", Edge Trader project thread, 2026-12-16 21:54:50 UTC.
 
 They also refuse when Schwab's order list is old, meaning the last read failed or is older than three
 polling intervals: "Schwab's order list is old. Nothing is sent until it is fresh." A banner says so.
@@ -1364,7 +1384,12 @@ pushes a quote when it changes. `companion/quote_stream.py` holds the stream, `c
   arrived after their quote time, median and 90th percentile in ms; the REST side is the `data_age_ms`
   of the poller's and the probe's quotes calls), `lead` (whenever a REST quotes call ran too: per
   symbol, how much newer the stream's quote time was, median and min in ms) and `missing` (symbols
-  REST had and the stream did not). Start, stop and error lines say what happened.
+  REST had and the stream did not). Start, stop and error lines say what happened. Schwab's own
+  answers about the session are written too: every ADMIN answer (LOGIN, LOGOUT) and any answer with a
+  code other than 0 as a `response` line, and every notice other than a heartbeat as a `notify` line,
+  each with its service, command, code and message, and in `data/companion.log` (WARNING when the code
+  is not 0). Since 2026-12-11 Schwab has closed the stream about 30 s after each start; these lines
+  are there to show why (the 2026-12-16 open review).
 - **The fill doorbell:** the same stream asks `ACCT_ACTIVITY`. Each order or fill event makes the
   REST order list and account reads due at once (`Poller.ring`) and wakes their lane, instead of waiting
   up to 5 seconds. The event is only a signal: the order's state still comes from the REST order list.

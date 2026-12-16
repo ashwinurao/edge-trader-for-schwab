@@ -159,6 +159,16 @@ class PreviewRates:
                 "rates": {p: self.best(symbol, side, p, day) for p in PAIRS},
                 "last": {k: last[k] for k in ("at_et", "http", "ok", "status", *TEXT_LISTS)}}
 
+    def reject_texts(self, symbol: str, when: datetime) -> list[str]:
+        """Every reject text Schwab gave today's previews of one symbol, both sides, oldest first
+        (masked as kept). The Opening plan's name block reads them (companion/schwab_blocks.py)."""
+        day = _et_day(when)
+        out: list[str] = []
+        for side in SIDES:
+            for r in self._records(symbol, side, day):
+                out.extend(t for t in r.get("rejects") or [] if isinstance(t, str))
+        return out
+
     def ratios(self, when: datetime) -> dict:
         """{pair: the median of (that pair's rate / the af rate) over today's counted previews, or
         None}. The plan's default rate for a name without a preview of a pair (brief 23 PR B):

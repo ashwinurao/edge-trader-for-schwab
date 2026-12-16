@@ -37,6 +37,7 @@ from typing import Callable, Mapping, Optional
 from fastapi import HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 
+from .. import schwab_blocks
 from . import fit as fit_mod
 from .feed import ENV_VAR, Feed, Get, http_get
 from .plan import NOT_SET_UP, build_view, calm_reading, load_playbook, parse_risk
@@ -199,6 +200,10 @@ def register(app, store, guard, demo: bool = False, env: Mapping[str, str] = os.
     app.state.opening_plan_view_cached = lambda: current_view(ask=False)
     app.state.opening_plan_now = now
     app.state.preview_rates = rates
+    # The names Schwab takes no online opening order for today, read from the previews' reject words
+    # only (companion/schwab_blocks.py; the 2026-12-16 review, Ash's card pick "All three fixes").
+    # The plan's clicks and the armed plan get this, never the rates (brief 31: display only).
+    app.state.schwab_blocks = schwab_blocks.NameBlocks(getattr(rates, "reject_texts", None))
 
     @app.post("/api/opening-plan/risk")
     async def opening_plan_risk(request: Request):

@@ -547,16 +547,21 @@ def _children(o):
     return out
 
 
-def test_a_chase_whose_price_is_back_inside_its_trigger_by_the_send_rests_as_a_stop_limit(fr, monkeypatch):
-    """The click's ask 42.56 is the trigger; by the send the ask is 42.54, inside it. A LIMIT at 42.60
-    would buy at once below the chase price, so it rests as a stop-limit at 42.56 (above the ask, as
-    Schwab needs), limit 42.60."""
+def test_a_chase_whose_price_is_back_inside_its_trigger_by_the_send_still_goes_as_a_limit(fr, monkeypatch):
+    """The click's ask 42.56 is the trigger; by the send the ask is 42.54, inside it.
+    CHANGED EXPECTATION (Ash's card pick "All three fixes", Edge Trader project thread, 2026-12-16
+    21:54:50 UTC, "Chase always a limit"): it was a stop-limit at 42.56. On 2026-12-16 ORCL's chase
+    went so at 113.11, the ask was back at it when the order reached Schwab, and Schwab rejected it
+    ("The stop price must be above the current ask"). Now a LIMIT at 42.60 with the stop 41.92
+    attached: it buys at the ask 42.54 or better, never above 42.60."""
     quote(monkeypatch, fr, (42.55, 42.56), (42.53, 42.54))
     r = fr.desk.chase("AAAA", "LONG", CHASE_EXP)
     assert r["ok"], r
     new = fr.broker.orders[r["order_id"]]
-    assert new["orderType"] == "STOP_LIMIT" and Decimal(str(new["stopPrice"])) == Decimal("42.56")
+    assert new["orderType"] == "LIMIT" and "stopPrice" not in new
     assert Decimal(str(new["price"])) == Decimal("42.60")
+    assert any(c.get("orderType") == "STOP" and Decimal(str(c.get("stopPrice"))) == Decimal("41.92")
+               for c in _children(new))
 
 
 def test_a_short_chase_at_the_bid_goes_as_a_limit_below_it(fr, monkeypatch):

@@ -45,7 +45,7 @@ import os
 import threading
 import time as _time
 from datetime import datetime, timezone
-from typing import Any, Callable, Iterable, Optional
+from typing import Any, Callable, Iterable, Mapping, Optional
 from zoneinfo import ZoneInfo
 
 from . import netlog
@@ -72,6 +72,16 @@ SUMMARY_EVERY_S = 60.0     # one netlog `stream` line a minute
 RETRY_S = (30.0, 60.0, 120.0, 300.0)   # after a failed start or a stop, wait this long before starting again
 MAX_SYMBOLS = 200          # the poller's own cap on the quotes call
 ACTIVITY = "ACCT_ACTIVITY"  # the fill doorbell (PR 3 of Ash's pick): order and fill events, no prices
+
+
+def _said(event: str, r: Mapping) -> dict:
+    """One admin answer or notice in words: its service, command, code and message (at most 200
+    characters). Schwab's LOGIN answer holds no token: its message names the server and status."""
+    content = r.get("content") if isinstance(r.get("content"), Mapping) else {}
+    code = content.get("code")
+    return {"event": event, "service": str(r.get("service") or "")[:40], "command": str(r.get("command") or "")[:40],
+            "code": code if isinstance(code, int) and not isinstance(code, bool) else None,
+            "msg": str(content.get("msg") or "")[:200]}
 
 
 def is_stock(symbol: str) -> bool:
@@ -244,6 +254,7 @@ class QuoteStream:
             return
         now = self._mono()
         rings: list[str] = []
+        said: list[dict] = []          # Schwab's own words about the session (admin answers, notices)
         with self._lock:
             self._last_msg = now
             self._counts["messages"] += 1
@@ -251,6 +262,8 @@ class QuoteStream:
                 if not isinstance(r, dict):
                     continue
                 code = (r.get("content") or {}).get("code")
+                if r.get("service") == "ADMIN" or code not in (0, None):
+                    said.append(_said("response", r))
                 if r.get("service") == "ADMIN" and r.get("command") == "LOGIN":
                     self._logged_in = code == 0
                     # A login starts a new session (schwabdev also logs in again after a dropped
@@ -261,6 +274,9 @@ class QuoteStream:
                     self.error = "" if code == 0 else f"login refused (code {code})"
             if msg.get("notify"):
                 self._counts["heartbeats"] += 1
+                for n in msg.get("notify") or []:
+                    if isinstance(n, dict) and "heartbeat" not in n:
+                        said.append(_said("notify", n))
             for d in msg.get("data") or []:
                 if not isinstance(d, dict):
                     continue
@@ -278,6 +294,14 @@ class QuoteStream:
                     self._merge(c)
                 if d.get("content"):
                     self._last_quote = now
+        for w in said:
+            # Since 2026-12-11 Schwab closes the stream about 30 s after each start (2026-12-16 open
+            # review); its login answer and notices were not written anywhere, so the cause could
+            # not be read. Words only: Schwab's code and message, never a token or account.
+            netlog.emit("stream", vendor="schwab", **w)
+            (log.info if w.get("code") in (0, None) else log.warning)(
+                "Schwab stream %s: %s %s code %s: %s", w["event"], w.get("service"), w.get("command"),
+                w.get("code"), w.get("msg"))
         for t in rings:
             netlog.emit("stream", vendor="schwab", event="activity", msg_type=t)
             if self.doorbell is not None:
