@@ -61,6 +61,13 @@
   .card.TAKEN { opacity: .55; }
   .hd { display: flex; align-items: center; gap: 10px; margin-bottom: 4px; min-height: 40px; }
   .tk { font: 800 17px var(--mono); }
+  /* Override (overrides.py, Ash 2026-12-17): the ticker is a button from 09:25 to 09:30 ET. */
+  .tk.edit { cursor: text; border-bottom: 1px dotted var(--faint); }
+  .tk.edit:hover { color: var(--blue); border-bottom-color: var(--blue); }
+  .tkin { width: 88px; font: 800 17px var(--mono); text-transform: uppercase; color: var(--text); background: var(--panel2);
+          border: 1px solid var(--blue); border-radius: 6px; padding: 2px 6px; }
+  .tag.OVR { color: var(--violet); background: rgba(167,139,250,.13); } .tag.OVRBAD { color: var(--downT); background: rgba(239,83,80,.14); }
+  .ib.rst { height: 22px; padding: 0 8px; font-size: 11px; color: var(--violet); border-color: rgba(167,139,250,.35); }
   .px { font: 700 15px var(--mono); }
   .tag { font: 700 10.5px var(--sans); letter-spacing: .05em; padding: 3px 7px; border-radius: 9px; white-space: nowrap; }
   .tag.FILLED { color: var(--upT); background: rgba(76,175,80,.14); } .tag.FLIP { color: var(--warn); background: rgba(242,197,107,.13); }
@@ -80,6 +87,8 @@
   .ob.flip { background: var(--warn); color: #1a1302; border-color: var(--warn); }
   .ob.chase { background: var(--orange); color: #1d0e02; border-color: var(--orange); }
   .ob.flatten { background: var(--down); border-color: var(--down); color: #fff; }
+  /* Cancel stands beside Flip and Chase as a button of the same size (Ash, 2026-12-17). */
+  .ob.cancel { min-width: 150px; background: rgba(239,83,80,.12); border-color: var(--down); color: var(--downT); }
   .ib { height: 30px; padding: 0 12px; border-radius: 7px; border: 1px solid var(--line); background: transparent; color: var(--dim); font: 600 12.5px var(--sans); }
   .ib.take { color: var(--violet); border-color: rgba(167,139,250,.35); }
   .wait { color: var(--dim); font: 600 13px var(--mono); }
@@ -114,13 +123,14 @@
   <div class="ctl" style="margin-top:12px"><span class="k">Margin for a name with no preview</span><span class="v" id="levV">—</span></div>
   <input type="range" id="lev" min="1" max="4" step="0.1">
 </div>
+<datalist id="ovnames"></datalist>
 <div id="lines"></div>
 <div class="grid" id="grid"></div>
 <div class="toast" id="toast"></div>
 <script>
 "use strict";
 const $ = id => document.getElementById(id);
-const S = { view: null, entries: null, flat: null, bars: {}, live: {}, charts: {}, busy: new Set(), barsAt: 0 };
+const S = { view: null, entries: null, flat: null, bars: {}, live: {}, charts: {}, busy: new Set(), barsAt: 0, editing: null };
 const f2 = v => (typeof v === "number" ? v.toFixed(2) : "—");
 const esc = t => String(t).replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
 const ARW = { LONG: "▲", SHORT: "▼" };
@@ -231,7 +241,15 @@ function header(row, e, side, lp, k) {
       : ef ? estimateShares(ef) : `<div class="sh"><span class="wait" title="${esc((row.estimate_fit || {}).text || "")}">sizes at 09:31</span></div>`;
   }
   const estTag = ef && !(s && typeof s.shares === "number") ? `<span class="tag EST" title="Estimate: a typical first minute of ${ef.first_minute_atr} x ATR around the price${ef.as_of_et ? " of " + ef.as_of_et + " ET" : ""}. Sizes for real at 09:31.">EST</span>` : "";
-  return `<span class="tk">${row.ticker}</span><span class="px" style="color:${pxColor}">${lp ? f2(lp.px) : "—"}</span>${atr}${lev}${tgt}${tag}${estTag}<span class="sp"></span>${sh}`;
+  const ovs = (S.view || {}).override || {}, ov = row.override;
+  const ent0 = e && e.entry ? e.entry : {};
+  const canEdit = !!ovs.open && !(e && e.taken) && !(ent0.order_id || (ent0.state && ent0.state !== "NONE"));
+  const tkHtml = S.editing === row.ticker
+    ? `<input class="tkin" id="tkin" list="ovnames" maxlength="10" value="${row.ticker}" data-slot="${row.rank}" spellcheck="false" autocomplete="off" title="Type a name of today's ranked list, Enter to swap, Esc to leave">`
+    : `<span class="tk${canEdit ? " edit" : ""}" ${canEdit ? `data-edit="${row.ticker}" title="Swap this pick for another name of today's ranked list"` : ""}>${row.ticker}</span>`;
+  const ovTag = ov ? `<span class="tag ${ov.ok ? "OVR" : "OVRBAD"}" title="${esc(ov.ok ? `Your pick. OV's pick ${ov.from} is out of today's plan.` : ov.text)}">${ov.ok ? "SWAPPED" : "CHECK"}</span>` : "";
+  const rst = ov && ovs.open && !(ent0.order_id) ? `<button class="ib rst" data-reset="${row.rank}" title="Back to OV's pick">↺ ${esc(ov.from)}</button>` : "";
+  return `${tkHtml}${ovTag}${rst}<span class="px" style="color:${pxColor}">${lp ? f2(lp.px) : "—"}</span>${atr}${lev}${tgt}${tag}${estTag}<span class="sp"></span>${sh}`;
 }
 
 // Layout B (Ash's pick on the card, 2026-11-19 16:05:53 UTC, "B: one number with range"): one number,
@@ -263,6 +281,10 @@ function footer(row, e, side, lp, k) {
   const sideL = side ? side.toLowerCase() : null;
   const take = e && !e.taken ? `<button class="ib take" data-act="take" data-t="${t}">Take</button>` : "";
   const cancelBtn = label => `<button class="ib" data-act="cancel" data-t="${t}" ${dis(e.cancel)}>${label}</button>`;
+  // Ash, 2026-12-17: Cancel shows like Flip and Chase, on every card whose entry Schwab still holds.
+  // The server's own answer decides (e.cancel is "" when its Cancel would go), not this page's guess.
+  const canCancel = !e.cancel && !!ent.order_id && ent.state !== "RED";
+  const bigCancel = label => `<button class="ob cancel" data-act="cancel" data-t="${t}" ${dis(e.cancel)}>${label}</button>`;
   const why = text => text ? `<span class="why" title="${text.replace(/"/g, "&quot;")}">${text}</span>` : "";
   if (!e) return "";
   if (k === "TAKEN") return `<span class="wait">The plan leaves it to you.</span><span class="sp"></span><button class="ib take" data-act="give" data-t="${t}">Give back</button>`;
@@ -278,24 +300,23 @@ function footer(row, e, side, lp, k) {
   if (k === "WAIT") return "";
   if (k === "WORK") {
     const lvl = row[sideL].entry;
-    return `<span class="wait">${lp ? f2(Math.abs(lp.px - lvl)) + " to " + f2(lvl) : "Working at " + f2(lvl)}</span><span class="sp"></span>${cancelBtn("Cancel")}${take}`;
+    return `${bigCancel("Cancel order")}<span class="wait">${lp ? f2(Math.abs(lp.px - lvl)) + " to " + f2(lvl) : "Working at " + f2(lvl)}</span><span class="sp"></span>${take}`;
   }
   if (k === "FLIP") {
     const o = OTHER[side], lvl = row[o.toLowerCase()].entry;
-    return `<button class="ob flip" data-act="flip" data-t="${t}" ${dis(e.flip)}>Flip ${ARW[o]} ${f2(lvl)}</button><span class="sp"></span>${cancelBtn("Cancel")}${take}`;
+    return `<button class="ob flip" data-act="flip" data-t="${t}" ${dis(e.flip)}>Flip ${ARW[o]} ${f2(lvl)}</button>${bigCancel("Cancel order")}<span class="sp"></span>${take}`;
   }
   const placed = anyEntryToday();
   if (k === "CHASE") {
     if (!placed && !(ent.order_id)) return "";
     const again = !!e.click_chase && (ent.order_id || ent.state === "NONE");
-    const resting = ent.state === "SENT" && ent.resting;
     return `<button class="ob chase" data-act="chase" data-t="${t}" data-side="${side}" ${dis((e.chase || {})[sideL])}>${again ? "Chase again" : "Chase"} ${ARW[side]} ${lp ? f2(side === "LONG" ? lp.ask : lp.bid) : ""}</button>` +
-           `${why((e.chase || {})[sideL])}<span class="sp"></span>${resting ? cancelBtn(e.click_chase ? "Cancel chase" : "Cancel") : ""}${take}`;
+           `${canCancel ? bigCancel(e.click_chase ? "Cancel chase" : "Cancel order") : ""}${why((e.chase || {})[sideL])}<span class="sp"></span>${take}`;
   }
   if (k === "PLACE") {
     if (!placed) return "";                   // before Place all, only the top button acts
     const refusal = (e.place || {})[sideL];
-    return `<button class="ob place" data-act="place" data-t="${t}" data-side="${side}" ${dis(refusal)}>Place ${ARW[side]} ${f2(row[sideL].entry)}</button>${why(refusal)}<span class="sp"></span>${take}`;
+    return `<button class="ob place" data-act="place" data-t="${t}" data-side="${side}" ${dis(refusal)}>Place ${ARW[side]} ${f2(row[sideL].entry)}</button>${canCancel ? bigCancel("Cancel order") : ""}${why(refusal)}<span class="sp"></span>${take}`;
   }
   return "";
 }
@@ -446,6 +467,7 @@ function lines(v) {
   const cm = v.calm || {};
   if (cm.calm === true && (v.rows || []).length) out.push([`Calm SPY day (RV20 ${Number(cm.rv20).toFixed(2)}): no longs today, shorts at the full risk.`, ""]);
   else if (cm.calm == null && cm.text && (v.rows || []).length) out.push([cm.text, "bad"]);
+  for (const r of v.rows || []) if (r.override && !r.override.ok) out.push([`${r.ticker}: ${r.override.text}`, "bad"]);
   if (S.entries && S.entries.orders_old) out.push([S.entries.orders_old, "bad"]);
   if (S.entries && S.entries.error) out.push([S.entries.error, "bad"]);
   if (v.fit && v.fit.state !== "OK" && v.fit.text && (v.rows || []).length) out.push([v.fit.text, "bad"]);
@@ -458,6 +480,7 @@ function render() {
   topLine(v); lines(v);
   const rows = rowsOf(v);
   const day = v.today_et;
+  $("ovnames").innerHTML = ((v.override || {}).names || []).map(n => `<option value="${esc(n.ticker)}">OV #${n.rank}</option>`).join("");
   const { hh, mm } = nowEtParts(v);
   const want = new Set(rows.map(r => r.ticker));
   [...$("grid").children].forEach(el => { if (!want.has(el.id.slice(5))) { el.remove(); delete S.charts[el.id.slice(5)]; } });
@@ -466,7 +489,7 @@ function render() {
     if (lp && lp.age !== null && lp.age <= 10) noteLive(row.ticker, lp.px, etEpoch(day, hh, mm));
     const el = card(row);
     el.className = "card " + (k === "FLIP" || k === "CHASE" || k === "FILLED" || k === "STOP" || k === "TAKEN" ? k : "");
-    el.querySelector(".hd").innerHTML = header(row, e, side, lp, k);
+    if (S.editing !== row.ticker || !el.querySelector("#tkin")) el.querySelector(".hd").innerHTML = header(row, e, side, lp, k);   // the box being typed in stays
     el.querySelector(".btns").innerHTML = footer(row, e, side, lp, k);
     if (LC) drawChart(row, side, k, day);
   }
@@ -506,8 +529,38 @@ async function act(a, t, side) {
 }
 
 $("grid").addEventListener("click", ev => {
+  const ed = ev.target.closest("[data-edit]");
+  if (ed) { startEdit(ed.dataset.edit); return; }
+  const rs = ev.target.closest("button[data-reset]");
+  if (rs) { swap(Number(rs.dataset.reset), ""); return; }
   const b = ev.target.closest("button[data-act]"); if (!b || b.disabled) return;
   act(b.dataset.act, b.dataset.t, b.dataset.side);
+});
+
+// ---------------------------------------------------------------- swap a pick (overrides.py)
+function startEdit(t) {
+  S.editing = t; render();
+  const box = $("tkin"); if (box) { box.focus(); box.select(); }
+}
+function stopEdit() { if (S.editing) { S.editing = null; render(); } }
+async function swap(slot, ticker) {
+  S.busy.add("swap");
+  try {
+    const r = await post("/api/opening-plan/override", { slot, ticker });
+    if (!r.ok) toast(r.error || "Not changed.", true);
+    else if (r.changed === false) toast("No change.");
+    else toast(ticker ? `Pick ${slot}: ${r.ticker} instead of ${r.from}.` : `Pick ${slot}: back to ${r.ticker}.`);
+    if (r.note) toast(r.note, true);
+  } catch (err) { toast(String(err), true); }
+  finally { S.busy.delete("swap"); S.editing = null; await tick(); }
+}
+$("grid").addEventListener("keydown", ev => {
+  if (!ev.target.matches || !ev.target.matches("#tkin")) return;
+  if (ev.key === "Enter") { ev.preventDefault(); swap(Number(ev.target.dataset.slot), ev.target.value.trim()); }
+  else if (ev.key === "Escape") { ev.preventDefault(); stopEdit(); }
+});
+$("grid").addEventListener("focusout", ev => {
+  if (ev.target.matches && ev.target.matches("#tkin")) setTimeout(() => { if (!S.busy.has("swap")) stopEdit(); }, 150);
 });
 
 $("placeAll").addEventListener("click", async () => {

@@ -96,6 +96,9 @@ name are refused). It needs no account and sends no telemetry.
   the end of the watch (at the latest 09:35:45 ET). Before each send it also checks the pick's row against the
   last OV picks answer that the Opening plan screen or the shadow log fetched. It never asks Edge Scanner's
   picks route itself.
+  The one write to Edge Scanner is the pick swap (below): `POST /api/v2/ov-picks/plan-names`, only on your
+  click of a swap or its reset, between 09:25:00 and 09:30:00 ET. It sends the day and the swapped-in
+  ticker names (no account data) and asks Edge Scanner to record those names' first minute too.
 - **The Opening plan's charts, only while its A1 screen is open** (with `EDGE_SCANNER_URL` set, never in
   `--demo`): Edge Scanner's `GET /api/v2/ov-picks/plan-bars` for the four picks, every 2 s, one ask at a
   time with a 3 s time limit, over the LAN (`companion/opening_plan/bars.py`). Edge Scanner answers with
@@ -633,6 +636,30 @@ sends what it showed; a difference refuses). Nothing is automatic.
   the send is refused. A failed cancel turns the row red and sends nothing, like Flip. Only this click
   lets a break entry go with the price through its level (`break_entry.click_chase`, set by the server
   around the one send); the ticket's own Break entry still refuses it.
+- **Swap a pick** (`POST /api/opening-plan/override`; Ash, project thread, 2026-12-17 13:09 UTC, and his
+  go for the armed plan taking it, 13:14:57 UTC: "actually B, armed plan should take that pick"). From
+  09:25:00 to 09:30:00 ET, click a card's ticker on the A1 screen, type or pick another name from OV's
+  ranked list (the list the picks answer already holds, ranks 5 and on), and press Enter. That name takes
+  the card's place for the day: its card, its levels, its shares and the Arm dialog all follow it, and the
+  card carries a **SWAPPED** tag with a reset. Clicking Reset (or typing the original name) puts OV's pick
+  back. The rules (`companion/opening_plan/overrides.py`):
+  - A swap is refused outside 09:25:00 to 09:30:00 ET (a name needs its full first minute, and the
+    armed plan sends from 09:30:59 ET at the earliest), when either name already has an order or a
+    click today, for a name that is not on OV's list for today, and for a name that is already another
+    card. It changes nothing when it refuses.
+  - A swap first asks Edge Scanner to record the name (`feed.Feed.post_names`). Edge Scanner not
+    answering, or saying no, refuses the swap: when unsure, refuse. A reset always works.
+  - The armed plan sends the swapped-in name from the open tape like any pick, at the same size and with
+    the same checks, and never sends the swapped-out name (`PlanDesk._auto_refusal`, and the tape only
+    counts an extra name while it is swapped in: `EsTape.allow_extra`). Its Arm dialog lists each swap.
+  - The swap lives in the Edge Trader's settings store, one record a day. It never places an order. A swapped-in
+    name has no margin-rate preview before the open, so its shares use the "margin for a name with no
+    preview" setting from the gear until a preview reads its rate.
+  - Edge Scanner must be updated first: the swap needs its `plan-names` route (Edge Scanner PR "Record
+    the Opening plan's swapped-in names"). On an older Edge Scanner a swap is refused with that reason.
+- **Cancel order** shows as a full-size button on a card (as Flip and Chase do) while its entry works,
+  is flipped, chased or placed: it asks the server's own Cancel (`POST /api/opening-plan/cancel`), the
+  same checks as before, so a card the server would refuse shows the button greyed with the reason.
 - **Take** (`POST /api/opening-plan/take`) hands a pick to you for the day: the plan's Place, Flip, Chase
   and Cancel refuse it and Flat all leaves it. Nothing is sent and its orders stay as they are. **Give
   back** undoes it.

@@ -23,7 +23,11 @@ trade print the recorder asked Alpaca for while the minute forms (scanner/first_
 `t0` is when that request began: every print stamped before it was asked for.
 
 The rules (one place, used by the live reader EsTape AND by replay.py):
-- picks: the tickers in rank order, without the reference (SPY).
+- picks: the tickers in rank order, without the reference (SPY). Then the tape's `extra` names
+  (Edge Scanner's recorder reads them for Ash's Opening plan override, 2026-12-17), each only while it
+  is swapped in here (`extra_ok`, EsTape.allow_extra): an extra nobody swapped in is not a pick, so
+  a name left over at Edge Scanner can never reach the armed plan. It takes the rank of the slot it
+  replaced, because the engine acts only on the ranks of the plan's list.
 - `last`, `last_at`: the newest trade's price and its own time. `fresh_at`: the newer of the
   trade's and the quote's own times, so a thin name with a fresh quote is not stale.
 - the range (`high`, `low`, `final`, `from`): ONLY from a 09:30 bar stamped 09:30:00 ET of the
@@ -73,7 +77,7 @@ import time as _systime
 from dataclasses import dataclass
 from datetime import date, datetime, time, timezone
 from decimal import Decimal, InvalidOperation
-from typing import Any, Callable, Mapping, Optional
+from typing import Any, Callable, Iterable, Mapping, Optional
 from zoneinfo import ZoneInfo
 
 from .feed import Get, Source, check_base_url, http_get
@@ -210,16 +214,28 @@ def _differs(a: Mapping, b: Mapping) -> bool:
     return any(abs(Decimal(str(a[k])) - Decimal(str(b[k]))) > RANGE_CHANGE for k in ("high", "low"))
 
 
-def reading_from(body: Any, received: datetime, bar_start_et: time = BAR_ET) -> dict:
+def reading_from(body: Any, received: datetime, bar_start_et: time = BAR_ET,
+                 extra_ok: Any = ()) -> dict:
     """The engine's reading from one tape answer, received at `received` (aware). Never raises on a
-    malformed answer: it says what is wrong in `problem`."""
+    malformed answer: it says what is wrong in `problem`. `extra_ok` names the answer's `extra`
+    tickers that may be picks (the ones swapped in): a {ticker: rank} mapping, the rank being the
+    plan slot the name took. The engine acts only on ranks rank_from..rank_to, so an extra at the
+    end of the list would never be sent (found by tests/test_plan_override_armed.py)."""
     try:
-        return _reading_from(body, received, bar_start_et)
+        return _reading_from(body, received, bar_start_et, _extra_ranks(extra_ok))
     except Exception as e:      # a malformed answer is a problem, never a crash
         return empty(received, f"the answer could not be read ({type(e).__name__}: {str(e)[:160]})")
 
 
-def _reading_from(body: Any, received: datetime, bar_start_et: time) -> dict:
+def _extra_ranks(extra_ok: Any) -> dict:
+    """{TICKER: rank} from a mapping, or from a plain list of names (ranked after the top tickers, 0)."""
+    if isinstance(extra_ok, Mapping):
+        return {str(t).upper(): int(r) for t, r in extra_ok.items()}
+    return {str(t).upper(): 0 for t in extra_ok}
+
+
+def _reading_from(body: Any, received: datetime, bar_start_et: time, extra_ok: Optional[dict] = None) -> dict:
+    extra_ok = extra_ok or {}
     if not isinstance(body, Mapping):
         return empty(received, "the answer is not a JSON object")
     if body.get("v") != VERSION:
@@ -246,9 +262,15 @@ def _reading_from(body: Any, received: datetime, bar_start_et: time) -> dict:
         r["feed_at"] = _newest(*_trade_quote_times(symbols[ref]))
         r["feed_age"] = _secs(received, r["feed_at"])
     tickers = [str(t) for t in body.get("tickers") or [] if t != ref]
+    ranks = {t: i for i, t in enumerate(tickers, start=1)}
+    for t in (str(t) for t in body.get("extra") or []):
+        if t.upper() in extra_ok and t != ref and t not in ranks:
+            # The swapped-in name takes its slot's rank (the swapped-out name keeps its own, and the
+            # desk refuses that one). A bare name with no slot ranks after the top tickers.
+            ranks[t] = extra_ok[t.upper()] or len(ranks) + 1
     all_bars = body.get("bars") if isinstance(body.get("bars"), Mapping) else {}
     ranges = _so_far(body.get("so_far"))
-    for rank, ticker in enumerate(tickers, start=1):
+    for ticker, rank in ranks.items():
         p = _pick(ticker, rank, symbols.get(ticker), all_bars.get(ticker), today, bar_start_et)
         p["so_far"] = ranges.get(ticker)
         r["picks"].append(p)
@@ -418,7 +440,9 @@ class EsTape:
         self._wall = wall
         self._source = Source(self.url, rules.every_seconds, rules.timeout_seconds, get, clock, wall)
         self._lock = threading.Lock()
-        self._parsed: Optional[tuple[datetime, dict]] = None   # (received, reading) of the last answer
+        self._parsed: Optional[tuple] = None   # (received, extra names asked with, reading) of the last answer
+        # The names swapped into the plan (opening_plan/overrides.py); register() sets it. None: no extras.
+        self.allow_extra: Optional[Callable[[], Any]] = None
 
     @property
     def asks(self) -> int:
@@ -430,10 +454,12 @@ class EsTape:
             if got.error or got.body is None or got.ok_at is None:
                 reading = empty(self._wall(), got.error or "no answer yet")
             else:
+                extra = self._extra_ok()
                 with self._lock:
-                    if self._parsed is None or self._parsed[0] != got.ok_at:
-                        self._parsed = (got.ok_at, reading_from(got.body, got.ok_at, self.rules.bar_start_et))
-                    reading = copy.deepcopy(self._parsed[1])
+                    if self._parsed is None or self._parsed[0] != got.ok_at or self._parsed[1] != extra:
+                        self._parsed = (got.ok_at, extra,
+                                        reading_from(got.body, got.ok_at, self.rules.bar_start_et, extra))
+                    reading = copy.deepcopy(self._parsed[2])
             reading["read_at"] = self._wall()
             return reading
         except Exception as e:      # never let a read reach the caller as an exception
@@ -447,9 +473,19 @@ class EsTape:
         with self._lock:
             if self._parsed is None:
                 return None
-            reading = copy.deepcopy(self._parsed[1])
+            reading = copy.deepcopy(self._parsed[2])
         reading["read_at"] = self._wall()
         return reading
+
+    def _extra_ok(self) -> dict:
+        """The extra names that may be picks now, {TICKER: slot rank}. A names source that fails gives
+        none: when unsure, the answer's extras are not picks."""
+        if self.allow_extra is None:
+            return {}
+        try:
+            return _extra_ranks(self.allow_extra())
+        except Exception:
+            return {}
 
 
 _shared: dict[str, EsTape] = {}

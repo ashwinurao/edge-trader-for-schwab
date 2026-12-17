@@ -166,7 +166,8 @@ class PlanDesk:
                  positions: Optional[Callable[[], Mapping]] = None,
                  positions_fresh: Optional[Callable[[], bool]] = None,
                  prices: Optional[Callable[[list], Mapping]] = None,
-                 blocks: Optional[schwab_blocks.NameBlocks] = None) -> None:
+                 blocks: Optional[schwab_blocks.NameBlocks] = None,
+                 replaced: Optional[Callable[[], set]] = None) -> None:
         """`blocks` holds the names Schwab takes no online opening order for today
         (companion/schwab_blocks.py); register() hands it the one opening_plan/routes.py built over the
         previews' reject words (never their rates: those stay display only, brief 31). `orders_fresh` says whether the poller's order list is fresh (Poller._fresh("orders_today")).
@@ -175,7 +176,9 @@ class PlanDesk:
         poller's net shares per name and `positions_fresh` whether that read is fresh
         (Poller._fresh("account")): the side rule of brief 25 (companion/plan_side.py) reads them.
         `prices` gives the newest quote Edge Trader already holds per name (plan_price.Prices), for
-        the rows' price line (brief 29 part B). Display only: no click reads it."""
+        the rows' price line (brief 29 part B). Display only: no click reads it.
+        `replaced` returns the names the user swapped out of the plan today (opening_plan/overrides.py,
+        Ash 2026-12-17): the armed plan sends none of them. None: no overrides."""
         self.trader, self._view, self._orders, self.flips, self._now = trader, view, orders, flips, now
         self.stage = plan_size.parse_stage(stage)
         self.full_ok = False            # register(): the size switch may say Full only with the cover watch on
@@ -196,6 +199,7 @@ class PlanDesk:
         self._rejects: dict[str, dict[str, bool]] = {}
         self._holds: list[Callable[[], str]] = [hold] if hold is not None else []
         self._blocks = blocks or schwab_blocks.NameBlocks()
+        self._replaced = replaced
 
     # ---- holds: no new entry while something else runs --------------------------------------
 
@@ -1123,6 +1127,9 @@ class PlanDesk:
         held = self.held()
         if held:
             return held, "", ""
+        gone = self._replaced_text(ticker)
+        if gone:
+            return gone, "", ""                      # the plan leaves the pick for the day
         if rec.get("origin") == "click":
             return CLICK_TAKES_ROW, "", ""
         if rec:
@@ -1157,6 +1164,18 @@ class PlanDesk:
         if code == plan_side.OTHER_SIDE:
             return text, "", code
         return text, WAIT_ALL if text in (plan_side.ORDERS_OLD, plan_side.POSITIONS_OLD) else WAIT_NAME, code
+
+    def _replaced_text(self, ticker: str) -> str:
+        """Why the armed plan leaves `ticker`: the user swapped it out of today's plan (override, 09:25 to
+        09:30 ET), or the override records do not read (when unsure, refuse). "" otherwise."""
+        if self._replaced is None:
+            return ""
+        try:
+            if ticker in self._replaced():
+                return f"{ticker} was swapped out of today's plan by your override. The armed plan leaves it."
+        except Exception as e:
+            return f"The override records could not be read ({type(e).__name__}). Nothing was sent."
+        return ""
 
     def _row_disagrees(self, view: Optional[Mapping], ticker: str, side: str, o: Mapping) -> str:
         """Step 2's row, when its 09:30 bar is final: its trigger and stop within one cent of the
@@ -2225,6 +2244,7 @@ def register(app, trader, poller, guard, demo: bool = False, env: Mapping[str, s
         recs, orders = demo_entries(env)
         desk = PlanDesk(trader, view, lambda: orders, flips, now=now,
                         armed=lambda: True, market_open=lambda: True, demo=True, stage=stage,
+                        replaced=getattr(app.state, "opening_plan_replaced", None),
                         positions=lambda: dict(plan_flat.DEMO_POSITIONS),
                         prices=plan_price.demo(now, env.get(plan_price.DEMO_ENV)))
         desk._mem = {desk._key(): recs}
@@ -2232,6 +2252,7 @@ def register(app, trader, poller, guard, demo: bool = False, env: Mapping[str, s
         desk = PlanDesk(trader, view, poller._merged_orders, flips, now=now,
                         orders_fresh=lambda: poller._fresh("orders_today"), stage=stage,
                         blocks=getattr(app.state, "schwab_blocks", None),
+                        replaced=getattr(app.state, "opening_plan_replaced", None),
                         positions=lambda: plan_side.account_positions(poller.account),
                         positions_fresh=lambda: poller._fresh("account"),
                         prices=held_prices(poller, trader, env))

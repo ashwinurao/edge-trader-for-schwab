@@ -564,7 +564,9 @@ def test_route_serves_the_plan_and_saves_the_risk(tmp_path):
 def test_the_only_write_is_the_risk_setting(tmp_path):
     app, _, _ = _app(tmp_path, {"EDGE_SCANNER_URL": "http://192.168.1.10:8772"})
     posts = [r.path for r in app.routes if "POST" in (getattr(r, "methods", None) or set())]
-    assert posts == ["/api/opening-plan/risk"]
+    # Changed (Ash's go, 2026-12-17 13:14:57 UTC, project thread): the plan also takes
+    # the pre-open name swap. Neither route places or cancels an order.
+    assert sorted(posts) == ["/api/opening-plan/override", "/api/opening-plan/risk"]
 
 
 def test_bad_address_shows_why_and_asks_nothing(tmp_path):

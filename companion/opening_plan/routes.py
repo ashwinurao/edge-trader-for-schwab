@@ -17,8 +17,14 @@ build_view gets the same mapping, so each name's buying power maximum uses its o
 The fit-the-account rule (fit.py, Ash's go 2026-11-18 20:00:20 UTC) sizes every row from the
 account read itself, also with --private: the page shows shares and percents of the room, never a
 dollar. Its two settings (room share, margin rate for a name with no preview) are saved by the
-risk per pick's own call (POST /api/opening-plan/risk), still the package's only write. The rows that already have a plan entry today come from the row buttons' records
+risk per pick's own call (POST /api/opening-plan/risk); the only other write is the override below. The rows that already have a plan entry today come from the row buttons' records
 (app.state.opening_plan_desk, companion/plan_entries.py), read without a lock of this file.
+
+The override (overrides.py, Ash 2026-12-17 13:09 UTC): POST /api/opening-plan/override swaps one of the
+four picks for another name of OV's ranked list between 09:25 and 09:30 ET, for the day. It writes
+a setting and tells Edge Scanner's recorder the name (feed.Feed.post_names); it places and cancels
+nothing. current_view puts the swap into the picks answer before build_view, so every reader of
+the view sees the swapped name; view["override"] says whether a swap works now.
 
 The A1 page (2026-11-18) is `/opening-plan`; the earlier table is `/opening-plan/table`, its Details.
 GET /api/opening-plan/bars serves the charts' 1-minute bars (bars.py, built by bars_source from
@@ -35,11 +41,13 @@ from pathlib import Path
 from typing import Callable, Mapping, Optional
 
 from fastapi import HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse
 
 from .. import schwab_blocks
 from . import fit as fit_mod
-from .feed import ENV_VAR, Feed, Get, http_get
+from . import overrides as overrides_mod
+from .feed import ENV_VAR, Feed, Get, Post, http_get, http_post
 from .plan import NOT_SET_UP, build_view, calm_reading, load_playbook, parse_risk
 
 log = logging.getLogger(__name__)
@@ -91,13 +99,14 @@ def bars_source(env: Mapping[str, str] = os.environ, get: Get = http_get):
 def register(app, store, guard, demo: bool = False, env: Mapping[str, str] = os.environ,
              now: Optional[Callable[[], datetime]] = None, get: Get = http_get,
              snapshot: Optional[Callable[[], Mapping]] = None, private: bool = False,
-             rates=None, bars=None) -> list[str]:
+             rates=None, bars=None, post: Post = http_post) -> list[str]:
     """Add the Opening plan's page and endpoints; returns the page scripts the dashboard should load.
 
     `now` returns an aware time (tests pass a fake); `get` makes the GET (tests pass a fake);
     `snapshot` returns the poller's state for the buying power line; `private` hides that line;
     `rates` is the probe's preview_rates.PreviewRates (None: no rates); `bars` is a bars.Bars for
-    the charts' 1-minute bars (None: the charts have none; the demo invents them).
+    the charts' 1-minute bars (None: the charts have none; the demo invents them); `post` makes the
+    one POST to Edge Scanner (tests pass a fake).
     """
     url = (env.get(ENV_VAR) or "").strip()
     if not url and not demo:
@@ -112,7 +121,7 @@ def register(app, store, guard, demo: bool = False, env: Mapping[str, str] = os.
     feed = None
     if url:
         try:
-            feed = Feed(url, pb, get=get, wall=now)
+            feed = Feed(url, pb, get=get, wall=now, post=post)
         except ValueError as e:
             bad_url = str(e)
             log.error("opening plan: %s", bad_url)
@@ -161,6 +170,8 @@ def register(app, store, guard, demo: bool = False, env: Mapping[str, str] = os.
             return []
         return [t for t, r in recs.items() if isinstance(r, Mapping) and r.get("order_id")]
 
+    swaps = overrides_mod.Overrides(store, now, demo=demo and not url)
+
     def current_view(ask: bool = True) -> dict:
         """Step 2's view. ask=False builds it from the feed's last answers and never asks Edge
         Scanner (the armed plan's row check: architect's review 1 of fork PR #27, 2026-11-13)."""
@@ -181,8 +192,18 @@ def register(app, store, guard, demo: bool = False, env: Mapping[str, str] = os.
             view.update(state=NOT_SET_UP, message=f"The Opening plan is off: {bad_url}")
         else:
             picks, clock = feed.read() if ask else feed.peek()
-            view = build_view(picks.body, picks.ok_at, picks.error, clock.body, clock.ok_at, clock.error,
+            try:
+                body = overrides_mod.apply(picks.body, swaps.slots(), pb.rank_from, pb.rank_to)
+                unread = ""
+            except Exception as e:
+                # When unsure, refuse: OV's own picks are shown with the reason; the armed plan
+                # refuses every send while the record does not read (PlanDesk._auto_refusal).
+                body, unread = picks.body, f"Override records could not be read ({e}). The plan shows OV's own picks."
+            view = build_view(body, picks.ok_at, picks.error, clock.body, clock.ok_at, clock.error,
                               stored_risk(store), at, pb, account=account, rates=today, fit=fit)
+            if unread:
+                view["notes"].append(unread[:300])
+            view["override"] = swaps.describe(picks.body, view.get("state"), at, pb.rank_from, pb.rank_to)
         view["demo"] = demo and not url
         view["preview_rates"] = today
         return view
@@ -199,6 +220,10 @@ def register(app, store, guard, demo: bool = False, env: Mapping[str, str] = os.
     # plan's worker reads this one, so it never waits on Edge Scanner (companion/plan_auto).
     app.state.opening_plan_view_cached = lambda: current_view(ask=False)
     app.state.opening_plan_now = now
+    # The names Ash swapped out of the plan and into it today (overrides.py): the armed plan sends
+    # none of the first and takes the second from Edge Scanner's tape (PlanDesk, tape.EsTape).
+    app.state.opening_plan_replaced = swaps.replaced
+    app.state.opening_plan_swapped_in = swaps.swapped_in
     app.state.preview_rates = rates
     # The names Schwab takes no online opening order for today, read from the previews' reject words
     # only (companion/schwab_blocks.py; the 2026-12-16 review, Ash's card pick "All three fixes").
@@ -234,6 +259,36 @@ def register(app, store, guard, demo: bool = False, env: Mapping[str, str] = os.
             fs = fit_mod.stored(store)
             out.update(room_share=float(fs["room_share"]), unknown_rate=float(fs["unknown_rate"]))
         return out
+
+    @app.post("/api/opening-plan/override")
+    async def opening_plan_override(request: Request):
+        """Swap one pick for another name of OV's ranked list (overrides.py), or back to OV's pick
+        with a blank ticker. Only 09:25 to 09:30 ET. Edge Scanner is told first; a refusal there
+        leaves the plan as it was. A setting and one POST, never an order."""
+        guard(request)
+        b = await request.json()
+        if not isinstance(b, dict):
+            raise HTTPException(400, "send a JSON object")
+        return JSONResponse(await run_in_threadpool(change_override, b.get("slot"), b.get("ticker")),
+                            headers={"Cache-Control": "no-store"})
+
+    def change_override(slot, ticker) -> dict:
+        at = now()
+        view = current_view()
+        picks, _ = feed.peek() if feed is not None else (None, None)
+        desk = getattr(app.state, "opening_plan_desk", None)
+        try:
+            records = desk.records() if desk is not None else {}
+        except Exception as e:
+            return {"ok": False, "error": f"Not changed: the entry records do not read ({e})."[:300]}
+        body = picks.body if picks is not None else None
+        post_names = getattr(feed, "post_names", None)
+        day = at.astimezone(overrides_mod.ET).date().isoformat()
+        tell = (lambda names: post_names(day, names)) if post_names is not None and not (demo and not url) else None
+        got = swaps.change(slot, ticker, body, view.get("state"), at, pb.rank_from, pb.rank_to, records, tell)
+        if got.get("ok"):
+            log.info("opening plan override: slot %s %s -> %s", got.get("slot"), got.get("from"), got.get("ticker"))
+        return got
 
     @app.get("/api/opening-plan/bars")
     def opening_plan_bars(tickers: str = ""):
