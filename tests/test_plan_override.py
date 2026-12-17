@@ -625,7 +625,9 @@ def test_cancel_stands_beside_flip_and_chase_as_a_button_of_their_size():
     assert ".ob.cancel {" in A1
     # Where Flip and Chase show, and when a placed entry is not yet resting (acknowledging), Cancel shows
     # as a button, decided by the server's own answer (e.cancel is "" when its Cancel would go).
-    assert 'const canCancel = !e.cancel && !!ent.order_id && ent.state !== "RED";' in A1
+    # `!!e &&` first: with the plan buttons off (or a failed entries read) `e` is null, and reading
+    # e.cancel threw inside render, so the page drew one card of four (review of PR #67, 2026-12-17).
+    assert 'const canCancel = !!e && !e.cancel && !!ent.order_id && ent.state !== "RED";' in A1
     assert A1.count("bigCancel(") >= 4  # the definition and the WORK, FLIP, CHASE and PLACE uses
     flip = A1[A1.index('if (k === "FLIP")'):A1.index("const placed = anyEntryToday();")]
     assert 'class="ob flip"' in flip and 'bigCancel("Cancel order")' in flip

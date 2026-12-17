@@ -245,7 +245,7 @@ function header(row, e, side, lp, k) {
   const ent0 = e && e.entry ? e.entry : {};
   const canEdit = !!ovs.open && !(e && e.taken) && !(ent0.order_id || (ent0.state && ent0.state !== "NONE"));
   const tkHtml = S.editing === row.ticker
-    ? `<input class="tkin" id="tkin" list="ovnames" maxlength="10" value="${row.ticker}" data-slot="${row.rank}" spellcheck="false" autocomplete="off" title="Type a name of today's ranked list, Enter to swap, Esc to leave">`
+    ? `<input class="tkin" id="tkin" list="ovnames" maxlength="10" value="${esc(row.ticker)}" data-slot="${row.rank}" spellcheck="false" autocomplete="off" title="Type a name of today's ranked list, Enter to swap, Esc to leave">`
     : `<span class="tk${canEdit ? " edit" : ""}" ${canEdit ? `data-edit="${row.ticker}" title="Swap this pick for another name of today's ranked list"` : ""}>${row.ticker}</span>`;
   const ovTag = ov ? `<span class="tag ${ov.ok ? "OVR" : "OVRBAD"}" title="${esc(ov.ok ? `Your pick. OV's pick ${ov.from} is out of today's plan.` : ov.text)}">${ov.ok ? "SWAPPED" : "CHECK"}</span>` : "";
   const rst = ov && ovs.open && !(ent0.order_id) ? `<button class="ib rst" data-reset="${row.rank}" title="Back to OV's pick">↺ ${esc(ov.from)}</button>` : "";
@@ -283,7 +283,8 @@ function footer(row, e, side, lp, k) {
   const cancelBtn = label => `<button class="ib" data-act="cancel" data-t="${t}" ${dis(e.cancel)}>${label}</button>`;
   // Ash, 2026-12-17: Cancel shows like Flip and Chase, on every card whose entry Schwab still holds.
   // The server's own answer decides (e.cancel is "" when its Cancel would go), not this page's guess.
-  const canCancel = !e.cancel && !!ent.order_id && ent.state !== "RED";
+  // `e` is null with the plan buttons off or a failed entries read: no Cancel then (review of PR #67).
+  const canCancel = !!e && !e.cancel && !!ent.order_id && ent.state !== "RED";
   const bigCancel = label => `<button class="ob cancel" data-act="cancel" data-t="${t}" ${dis(e.cancel)}>${label}</button>`;
   const why = text => text ? `<span class="why" title="${text.replace(/"/g, "&quot;")}">${text}</span>` : "";
   if (!e) return "";

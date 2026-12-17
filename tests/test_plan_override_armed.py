@@ -11,6 +11,7 @@ and CCCC (0.231).
 import json
 
 import pytest
+from fastapi import FastAPI
 
 import test_plan_auto as PA
 from test_plan_auto import arm, et, lines, placed, rig, run, without_id  # noqa: F401  (rig is a fixture)
@@ -55,3 +56,38 @@ def test_the_armed_plan_sends_the_swapped_in_name_and_never_the_swapped_out_one(
     assert len(left) == 1 and "swapped out of today's plan by your override" in json.dumps(left[0])
     e = {r["ticker"]: r["entry"] for r in rig.desk.state()["rows"]}
     assert e["EEEE"]["origin"] == "auto"
+
+
+def test_through_app_pys_registers_the_desk_and_the_tape_get_the_overrides(swapped):
+    """companion/app.py registers the Opening plan routes (which set app.state.opening_plan_replaced and
+    _swapped_in) before the desk and the armed plan read them: a later register would leave the
+    swapped-out name unguarded, so the order is pinned here."""
+    from pathlib import Path
+    rig = swapped
+    src = (Path(PA.X.__file__).resolve().parents[1] / "app.py").read_text(encoding="utf-8")
+    assert src.index("_plan_routes.register(app") < src.index("_plan_entries.register(app") \
+        < src.index("_plan_auto.register(app")
+    rig.tape.allow_extra = None                          # the fake tape takes the attribute like EsTape
+    replaced, swapped_in = (lambda: {"BBBB"}), (lambda: {"EEEE": 2})
+    app = FastAPI()
+    app.state.opening_plan_replaced, app.state.opening_plan_swapped_in = replaced, swapped_in
+    got = app_registers_on(app, rig)
+    assert got.state.opening_plan_desk._replaced is replaced and rig.tape.allow_extra is swapped_in
+    arm(rig)
+    run(rig, et(9, 31, 3), start=et(9, 31, 0.1))
+    assert placed(rig) == ORDER
+
+
+def app_registers_on(app, rig):
+    """tests/test_plan_auto.py app_registers, on an app that already holds the routes' state."""
+    app.state.opening_plan_view, app.state.opening_plan_now = rig.view, rig.clock.now
+    poller = PA.AppPoller(rig)
+    assert PA.plan_entries.register(app, rig.trader, poller, lambda r: None, env=PA.ENV)
+    plan = PA.X.register(app, rig.trader, poller, lambda r: None, env=PA.ENV, tape=rig.tape,
+                         usable=lambda r, now: PA.T.usable(r, PA.TAPE_RULES, now=now), out_dir=rig.tmp / "auto",
+                         start=False)
+    plan._mono = rig.clock.mono
+    plan._fan_out = PA.X.burst.in_order
+    rig.plan, rig.desk, rig.app_poller = plan, app.state.opening_plan_desk, poller
+    rig.broker.locks = [plan._lock, rig.desk._lock, plan.arming._lock]
+    return app

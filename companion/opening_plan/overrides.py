@@ -30,9 +30,9 @@ Rules, all in words on the refusal:
 - the swap is kept for the ET day in Edge Trader's settings table (a restart keeps it) and can be
   reset to OV's pick in the same window.
 
-If the swapped-in name later is not on the ranked list (the 09:26 re-check dropped it) or became
-another slot's own pick, its row stays with no levels and says so, so nothing sends on it (when
-unsure, refuse).
+The ranked list is frozen at 09:25 (Edge Scanner ov_picks/CONTRACT.md: picks.json is written once;
+the 09:26 re-check never replaces it), so a swapped-in name stays on it. As a guard only: should the
+name not be on the list, or be another slot's own pick, its row shows no levels and says so.
 
 Pure apart from its settings reads and writes. No order code (tests/test_opening_plan.py checks the
 imports of this package).
