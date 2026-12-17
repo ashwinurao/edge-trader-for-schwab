@@ -18,7 +18,8 @@ These decide most review questions:
    allowed in this fork by Ash on 2026-11-09, fork PR #12): when the app-watched stop fires, the app
    sends that spread's close once, only while it runs, never retried. The armed plan (OV entries
    Step 6, `companion/plan_auto/`, `EDGE_TRADER_PLAN_AUTO=1`), armed for one day by the user's Arm
-   click that shows its bounds and size: from 09:31 ET it sends that day's Opening plan break entries
+   click that shows its bounds and size: from 09:31 ET it sends that day's Opening plan break entries (a name the user swapped in between
+   09:25 and 09:30 ET included, never the one swapped out; Ash, 2026-12-17 13:14:57 UTC)
    at the size of that click (1 share, or at Full each card's shares, never above the risk's shares;
    Ash's pick "Full for clicks and Arm", 2026-11-19 22:05:02 UTC) with the 5% target and the stop, all picks of one reading at once (one hold per name on Trader's order lock, `companion/send_gate.py`;
    Ash's go "do all 5", 2026-11-19 17:02:46 UTC), a pick through its trigger but inside its limit as a
@@ -127,6 +128,10 @@ What to add:
   automatic flip and re-level, behind `EDGE_TRADER_PLAN_AUTO_FLIP=1`), `beside.py` (brief 30: it
   cancels its own resting entry when the user takes the other side of that name). It sends and cancels only
   through `companion/plan_entries.py` and so through `Trader.submit` and `Trader.cancel_entry`.
+- `companion/opening_plan/overrides.py`: the pick swap (Ash, 2026-12-17 13:14:57 UTC): from 09:25:00 to
+  09:30:00 ET one OV-ranked name takes a card's place for the day, recorded in the settings store, and
+  the armed plan sends it (never the swapped-out name). It places and cancels nothing itself; its only
+  call out is `POST /api/v2/ov-picks/plan-names` to Edge Scanner on your click (`feed.Feed.post_names`).
 - `companion/opening_plan/`: the Opening plan. `plan.py` builds the view, `fit.py` fits each row's
   shares to the account, `bars.py` reads the charts' 1-minute bars from Edge Scanner (Alpaca, no Schwab call), `routes.py`
   serves the A1 page (`static/opening_plan_a1.html`), the table (`static/opening_plan.html`) and the

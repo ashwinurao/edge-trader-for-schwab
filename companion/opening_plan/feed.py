@@ -12,6 +12,11 @@ the 09:30 ET minute) and GET /api/v2/clock (SPY RV20, for the calm flag).
   (playbook feed.*_every_seconds), one ask out at a time per route, with a short time limit.
   Callers never wait for another caller's ask: they get the last answer.
 - No proxy (the LAN only), no cookies, no Origin header, no retries beyond the next spacing.
+
+One POST, since 2026-12-17 (Ash, project thread "Swap Opening plan picks and cancel orders",
+13:14:57 UTC, "actually B, armed plan should take that pick"): Feed.post_names tells Edge Scanner's
+opening recorder which names Ash swapped into the plan (POST /api/v2/ov-picks/plan-names), only when
+he changes a pick between 09:25 and 09:30 ET. Once, never retried; a failure refuses the swap.
 """
 from __future__ import annotations
 
@@ -31,12 +36,15 @@ from .. import netlog
 log = logging.getLogger(__name__)
 
 ENV_VAR = "EDGE_SCANNER_URL"
+PLAN_NAMES_PATH = "/api/v2/ov-picks/plan-names"
 # Edge Scanner's own cap on one picks file (ov_picks/CONTRACT.md MAX_FILE_BYTES); its answer is
 # about that size at most.
 MAX_BYTES = 8_000_000
 
 # (url, timeout seconds) -> the decoded JSON object. Raises on any failure.
 Get = Callable[[str, float], Any]
+# (url, JSON body, timeout seconds) -> the decoded JSON object. Raises on a failure with no answer.
+Post = Callable[[str, Any, float], Any]
 
 
 def check_base_url(text: Optional[str]) -> str:
@@ -71,6 +79,38 @@ def http_get(url: str, timeout: float) -> Any:
         if len(body) > MAX_BYTES:
             raise RuntimeError("answer too big")
         return json.loads(body)
+
+
+def http_post(url: str, body: Any, timeout: float) -> Any:
+    """One POST of a JSON body, JSON back. Same LAN rules and record as http_get (vendor edge_scanner,
+    purpose plan_names). An HTTP error answer that carries Edge Scanner's own JSON ({"ok": false,
+    "error": words}) is returned, so its words reach the page; any other failure raises. Never retried."""
+    with netlog.call("edge_scanner", netlog.endpoint_of(url), "plan_names") as call:
+        data = json.dumps(body, separators=(",", ":")).encode("utf-8")
+        req = urllib.request.Request(url, data=data, method="POST",
+                                     headers={"Accept": "application/json", "Content-Type": "application/json",
+                                              "User-Agent": "edge-trader-opening-plan", **netlog.edge_headers(call)})
+        call.sending()
+        t0 = _time.monotonic()
+        try:
+            resp = _OPENER.open(req, timeout=timeout)
+        except urllib.error.HTTPError as e:
+            netlog.answered("edge_scanner", "POST", url, e.code, (_time.monotonic() - t0) * 1000, e.headers)
+            call.returned()
+            try:
+                got = json.loads(e.read(MAX_BYTES + 1))
+            except ValueError:
+                got = None
+            if isinstance(got, dict) and got.get("error"):
+                return {**got, "ok": False, "http": e.code}
+            raise
+        with resp:
+            netlog.answered("edge_scanner", "POST", url, resp.status, (_time.monotonic() - t0) * 1000, resp.headers)
+            if resp.status != 200:
+                raise RuntimeError(f"HTTP {resp.status}")
+            out = resp.read(MAX_BYTES + 1)
+        call.returned()
+        return json.loads(out)
 
 
 @dataclass
@@ -135,14 +175,33 @@ class Feed:
 
     def __init__(self, base_url: str, pb, get: Get = http_get,
                  clock: Callable[[], float] = _time.monotonic,
-                 wall: Callable[[], datetime] = lambda: datetime.now(timezone.utc)) -> None:
+                 wall: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
+                 post: Post = http_post) -> None:
         base = check_base_url(base_url)
         self.base = base
+        self._post = post
         self.picks = Source(base + pb.picks_path, pb.picks_every_seconds, pb.timeout_seconds, get, clock, wall)
         self.clock = Source(base + pb.clock_path, pb.clock_every_seconds, pb.timeout_seconds, get, clock, wall)
 
     def read(self) -> tuple[Reading, Reading]:
         return self.picks.read(), self.clock.read()
+
+    def post_names(self, day: str, names: list[str]) -> str:
+        """Tell Edge Scanner's recorder the plan names for `day` (the whole list). "" when it took
+        them, else why not in words. One POST with the picks' time limit, never retried."""
+        try:
+            got = self._post(self.base + PLAN_NAMES_PATH, {"day": day, "names": list(names)}, self.picks.timeout)
+        except urllib.error.HTTPError as e:
+            if e.code == 404:
+                return "Edge Scanner does not know plan names yet. Update it first."
+            return f"Edge Scanner answered HTTP {e.code}."
+        except (urllib.error.URLError, OSError, ValueError, RuntimeError) as e:
+            return f"Edge Scanner did not answer ({type(getattr(e, 'reason', None) or e).__name__})."
+        if not isinstance(got, dict):
+            return "Edge Scanner's answer was not understood."
+        if got.get("ok") is True:
+            return ""
+        return str(got.get("error") or "Edge Scanner did not take the names.")[:200]
 
     def peek(self) -> tuple[Reading, Reading]:
         """The last answers, never asking: what the page or the shadow fetched last."""

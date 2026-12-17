@@ -1094,7 +1094,12 @@ class AutoPlan:
                      "does not raise it."),
                     "Act after a Flat all click: the click disarms it first, and Flat all does the cancels.",
                     "Survive a restart: arming is in memory only."]
-        return {"playbook": self.playbook_name, "picks": [r.get("ticker") for r in (view or {}).get("rows") or []],
+        rows = (view or {}).get("rows") or []
+        return {"playbook": self.playbook_name, "picks": [r.get("ticker") for r in rows],
+                # Names Ash swapped in (opening_plan/overrides.py): sent on Edge Scanner's tape like the
+                # others; the dialog names them so he sees which picks are his.
+                "swapped": [f"{r.get('ticker')} for {(r.get('override') or {}).get('from')}" for r in rows
+                            if (r.get("override") or {}).get("ok")],
                 "shares": break_entry.BREAK_MAX_SHARES if one else size_name,
                 "stage": plan_size.switch_name(stage), "stage_value": "1_share" if one else str(stage), "risk": (view.get("risk") or {}).get("per_pick") if view else None,
                 "calm": (view.get("calm") or {}).get("calm") if view else None, "handlers": kinds,
@@ -1263,6 +1268,11 @@ def register(app, trader, poller, guard, demo: bool = False, env: Mapping[str, s
         playbook = json.loads(PLAYBOOK_FILE.read_text(encoding="utf-8"))
         if tape is None and not demo:
             tape, usable = _tape_parts((env.get("EDGE_SCANNER_URL") or "").strip(), playbook)
+        # Ash's override (opening_plan/overrides.py): the tape's extra names are picks only while they
+        # are swapped in. The shared tape is also the shadow's; the attribute is read on each reading.
+        swapped = getattr(app.state, "opening_plan_swapped_in", None)
+        if tape is not None and swapped is not None and hasattr(tape, "allow_extra"):
+            tape.allow_extra = swapped
         # The row check reads the feed's last answer only (routes.py opening_plan_view_cached); an
         # app without it gets no row check rather than a worker that asks Edge Scanner.
         row_view = getattr(app.state, "opening_plan_view_cached", None) or (lambda: {})

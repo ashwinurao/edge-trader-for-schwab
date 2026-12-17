@@ -333,7 +333,9 @@ def build_row(row: Mapping, trading_date: date, now: datetime, risk: Optional[De
            "long": None, "short": None, "rps": None, "nearer": None,
            "under_min_stop": None, "min_stop": None,
            "shares": {"state": None, "used": None, "full": None, "text": ""},
-           "estimate": None, "buying_power_note": None}
+           "estimate": None, "buying_power_note": None,
+           # Set by overrides.apply when the trader swapped this slot's name.
+           "override": row.get("override")}
     bar = out["bar"]
     start = datetime.combine(trading_date, pb.bar_start_et, tzinfo=ET)
     end = start + timedelta(minutes=pb.bar_minutes)
