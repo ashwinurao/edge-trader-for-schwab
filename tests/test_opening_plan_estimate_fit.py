@@ -82,6 +82,18 @@ def test_a_preview_row_gets_the_shares_place_all_would_send_on_a_typical_bar():
     assert v["estimate_fit"]["scaled"] is None and v["estimate_fit"]["as_of_et"] == "09:10"
 
 
+def test_the_estimate_sizes_and_marks_each_side_at_its_own_margin():
+    # Ash, 2026-12-30 15:34:46 UTC. YYYY alone, long 1.0 (4x), short 1.2 (3.33x): risk shares 1,724
+    # each side (above). Dearer need: short 1,724 x 19.85 x 1.2 = 41,065.68 (long 1,724 x 20.15 =
+    # 34,738.60) against 40,000: short floor(1,724 x 0.974049) = 1,679; long 40,000 / 20.15 = 1,985,
+    # above its risk, so 1,724.
+    rates = {"YYYY": {s: {"rates": {"dt": {"rate": n}, "bp": {"rate": n}}} for s, n in (("LONG", 1.0), ("SHORT", 1.2))}}
+    y = est(view(es_answer([ROWS[1]]), rates=rates), "YYYY")
+    assert (y["long"]["shares"], y["short"]["shares"], y["margins_differ"]) == (1724, 1679, True)
+    assert (y["long"]["leverage"], y["short"]["leverage"]) == (4.0, 3.33)
+    assert est(view(), "XXXX")["margins_differ"] is False            # 2.0 both sides
+
+
 def test_usually_is_the_wide_and_the_narrow_first_minute():
     # $50 at risk. XXXX long at 0.37 ATR: bar 50.37 / 49.63, entry 50.38, risk 0.75 -> 66; at 0.19
     # ATR: bar 50.19 / 49.81, entry 50.20, risk 0.39 -> 128. The two rows then need 128 x 50.20 x 2.0
