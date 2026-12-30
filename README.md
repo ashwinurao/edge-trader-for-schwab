@@ -613,8 +613,9 @@ the day's four picks as cards in rank order (`companion/opening_plan/static/open
   shares listed there, if the long and short margins are different"). When a pick's two margins differ
   (`fit.margins_differ`), the card lists two lines in place of the one number and the margin chip: the
   long's shares and margin over the short's. Before the 09:30 minute both are estimates ("≈"), with
-  their usual range beside them when it is 10 shares or more. After it, "of N" is what the risk alone
-  gives when the room cuts the side, and the side in play is bright and the other dimmed. A filled
+  their usual range beside them when it is 10 shares or more. After it, each side has its own bar of its
+  shares against what the risk alone gives (that number stands beside the bar when the room cuts the
+  side), and the side in play is bright and the other dimmed. A filled
   pick shows its own side only, and a calm day the short only. A side with no preview uses the gear's
   margin and shows "?". With the same margin on both sides the card is as before.
 - **One big button per card**, for what the pick needs now: **Flip** to the other side when the price

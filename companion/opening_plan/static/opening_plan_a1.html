@@ -102,6 +102,7 @@
   .two .n { font: 800 17px var(--mono); letter-spacing: -.01em; } .two .n.LONG { color: var(--upT); } .two .n.SHORT { color: var(--downT); }
   .two .n i { font-style: normal; opacity: .6; margin-left: 2px; }
   .two .m { font: 600 11.5px var(--mono); color: var(--dim); } .two .r { font: 600 10.5px var(--mono); color: var(--faint); }
+  .two .mbw { align-self: center; } .two .mb { width: 72px; } .two .mbw em { min-width: 34px; text-align: right; }
   .two .off { opacity: .6; }
   .tag.EST { color: var(--dim); border: 1px dashed var(--faint); background: transparent; }
   .why { color: var(--faint); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
@@ -264,19 +265,22 @@ function header(row, e, side, lp, k) {
 }
 
 // Both sides' shares with their margins (Ash, 2026-12-30 15:32:34 UTC). Before the 09:30 bar each line
-// is an estimate with its usual range; after it, the side in play is bright and the other dimmed.
+// is an estimate with its usual range; after it, the side in play is bright and the other dimmed, and
+// each side has the bar of its shares against what risk alone gives (Ash, 2026-12-30 15:46:32 UTC).
 function bothSides(src, side, est) {
   const line = S1 => {
     const x = src[S1.toLowerCase()] || {}, num = v => typeof v === "number";
     const cut = num(x.shares) && num(x.risk_shares) && x.shares < x.risk_shares;
     const [lo, hi] = x.usually || [];
-    const note = est ? (num(lo) && num(hi) && hi - lo >= 10 ? `${lo.toLocaleString()}–${hi.toLocaleString()}` : "")
-                     : (cut ? `of ${x.risk_shares.toLocaleString()}` : "");
+    const note = est && num(lo) && num(hi) && hi - lo >= 10 ? `${lo.toLocaleString()}–${hi.toLocaleString()}` : "";
+    const w = num(x.shares) && num(x.risk_shares) && x.risk_shares > 0 ? Math.min(100, x.shares / x.risk_shares * 100) : 0;
     const tip = `${S1 === "LONG" ? "Long" : "Short"}: ` + (est ? `estimate${src.as_of_et ? " of " + src.as_of_et + " ET" : ""}${note.includes("–") ? ", usually " + note : ""}. ` : "") +
       (cut ? `Cut by the account's room; risk alone gives ${x.risk_shares.toLocaleString()}.` : "Risk decides.") +
       (x.rate_known ? " Schwab's margin from this morning's preview." : " No preview for this side: the margin set under ⚙.");
     const off = !est && side !== S1 ? " off" : "";
-    return `<span class="r${off}" title="${esc(tip)}">${note}</span>` +
+    const left = est ? `<span class="r" title="${esc(tip)}">${note}</span>` :
+      `<span class="mbw${off}" title="${esc(tip)}"><span class="mb"><u style="width:${w}%"></u></span><em>${cut ? x.risk_shares.toLocaleString() : ""}</em></span>`;
+    return left +
            `<span class="n ${S1}${off}" title="${esc(tip)}">${ARW[S1]} ${est ? "<i>≈</i>" : ""}${num(x.shares) ? x.shares.toLocaleString() : "—"}</span>` +
            `<span class="m${off}" title="${esc(tip)}">${num(x.leverage) ? x.leverage.toFixed(1) + "x" + (x.rate_known ? "" : "?") : ""}</span>`;
   };
