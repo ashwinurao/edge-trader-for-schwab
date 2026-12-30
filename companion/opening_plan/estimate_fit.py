@@ -111,6 +111,7 @@ def apply(rows: list, trading_date: date, risk: Optional[Decimal], calm: Optiona
                           "decided_by": ts.get("decided_by"), "entry": ts.get("entry"), "stop": ts.get("stop"),
                           "leverage": ts.get("leverage"), "rate_known": ts.get("rate_known"),
                           "calm_no_long": bool(ts.get("calm_no_long")), "usually": [lo, hi]}
+            out["margins_differ"] = fit_mod.margins_differ(t)
             if all(not isinstance(out[s]["shares"], int) for s in SIDES):
                 out["state"] = (sh.get("state") if sh.get("state") == "FIT_NOT_KNOWN" else "NOT_KNOWN")
         r["estimate_fit"] = out

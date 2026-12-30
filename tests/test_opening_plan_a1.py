@@ -50,11 +50,13 @@ def test_the_room_caps_each_side_at_its_own_rate():
     room is split by each pick's risk need, not in equal quarters (was: a quarter each, long 147,
     short 85, at equity 10,000). The row's full need is its dearer side: long 175 x 42.49 x 1.6
     (Schwab's rate) = 11,897.20; short has no preview, so 2.8: 175 x 41.91 x 2.8 = 20,535.90. Share =
-    12,000 / 20,535.90 = 0.58434; both sides floor(175 x 0.58434 = 102.26) = 102, so the room decides."""
+    12,000 / 20,535.90 = 0.58434: short floor(175 x 0.58434 = 102.26) = 102, the room decides. Since
+    Ash's pick of 2026-12-30 15:34:46 UTC the long fills the same 12,000 at its own margin: 12,000 /
+    (42.49 x 1.6) = 176.5, more than its 175, so the risk decides (was: 102, the short's fraction)."""
     r = row()
     head = F.apply([r], {"state": "OK", "equity": 3000}, RATES, 4, balances_counted=counted(10 ** 9))
     assert (r["long"]["shares"], r["long"]["decided_by"], r["long"]["rate"], r["long"]["rate_known"]) == \
-        (102, "room", 1.6, True)
+        (175, "risk", 1.6, True)
     assert (r["short"]["shares"], r["short"]["decided_by"], r["short"]["rate"], r["short"]["rate_known"]) == \
         (102, "room", 2.8, False)
     assert r["long"]["risk_shares"] == 175 and r["long"]["leverage"] == 2.5 and r["short"]["leverage"] == 1.43
@@ -96,6 +98,57 @@ def test_a_calm_day_row_needs_only_its_short_side():
     assert (r["long"]["shares"], r["short"]["shares"]) == (0, 102)
 
 
+# ---- each side at its own margin (Ash, 2026-12-30 15:34:46 UTC, "Yes, each side at its own margin")
+
+def two_rates(long, short):
+    return {"LONG": {"rates": {"dt": {"rate": long}}}, "SHORT": {"rates": {"dt": {"rate": short}}}}
+
+
+def test_a_4x_long_fills_its_part_of_the_room_and_the_3_3x_short_does_not_change():
+    """The rates of 2026-12-30: long 1.0 (4x), short 1.2 (3.33x). Equity 10,000: room 40,000. Four
+    picks, long 50, short 49.5, 400 risk shares. Dearer need: short 400 x 49.5 x 1.2 = 23,760 (long 400
+    x 50 = 20,000); four are 95,040, share 0.420875. Each pick's part: 10,000. Short floor(168.35) =
+    168 (9,979.20), as before. Long 10,000 / 50 = 200 (was 168)."""
+    rows = [row(t, 50, 49.5, 400) for t in "ABCD"]
+    head = F.apply(rows, ACCOUNT, {t: two_rates(1.0, 1.2) for t in "ABCD"}, 4, balances_counted=counted(10 ** 9))
+    assert [(x["long"]["shares"], x["short"]["shares"]) for x in rows] == [(200, 168)] * 4
+    assert all(x["margins_differ"] is True and x[s]["decided_by"] == "room" for x in rows for s in ("long", "short"))
+    assert head["used"] == 1.0 and (rows[0]["long"]["leverage"], rows[0]["short"]["leverage"]) == (4.0, 3.33)
+
+
+def test_no_mix_of_sides_goes_over_the_room_or_the_buying_power_left():
+    from itertools import product
+    rates = {"A": two_rates(1.0, 1.2), "B": two_rates(1.6, 1.2), "C": two_rates(1.0, 1.0), "D": two_rates(1.2, 2.8)}
+    for left, limit in ((10 ** 9, 40000), (17000, 17000)):       # the room decides, then the live check
+        rows = [row("A", 50, 49.5, 400), row("B", 20.13, 19.87, 1500), row("C", 101.4, 99, 130), row("D", 9.97, 9.6, 2100)]
+        F.apply(rows, ACCOUNT, rates, 4, balances_counted=counted(left))
+        cost = [[Decimal(str(x[s]["entry"])) * Decimal(str(x[s]["rate"])) * x[s]["shares"] for s in ("long", "short")] for x in rows]
+        totals = [sum(c[i] for c, i in zip(cost, mix)) for mix in product((0, 1), repeat=4)]
+        assert max(totals) <= limit and max(totals) > limit * Decimal("0.98")
+        assert all(x[s]["shares"] <= x[s]["risk_shares"] for x in rows for s in ("long", "short"))
+
+
+def test_a_pick_with_one_margin_for_both_sides_is_sized_as_before():
+    # Rate 1.6 both sides: need 400 x 50 x 1.6 = 32,000 against 12,000 (equity 3,000): 0.375, 150 each
+    # side, though the short's 12,000 / (49 x 1.6) would buy 153.
+    r = row("A", 50, 49, 400)
+    F.apply([r], {"state": "OK", "equity": 3000}, {"A": two_rates(1.6, 1.6)}, 4, balances_counted=counted(10 ** 9))
+    assert (r["long"]["shares"], r["short"]["shares"], r["margins_differ"]) == (150, 150, False)
+
+
+def test_a_calm_day_lists_only_the_short():
+    r = row()
+    r["long"]["shares"] = 0
+    F.apply([r], ACCOUNT, {"AAAA": two_rates(1.0, 1.2)}, 4, balances_counted=counted(10 ** 9))
+    assert r["margins_differ"] is False and r["long"]["shares"] == 0
+
+
+def test_the_page_lists_both_sides_only_when_the_server_says_the_margins_differ():
+    page = (STATIC / "opening_plan_a1.html").read_text()
+    assert "row.margins_differ" in page and "ef.margins_differ" in page and 'k !== "FILLED"' in page
+    assert '${line("LONG")}${line("SHORT")}' in page
+
+
 def test_risk_decides_when_it_is_the_smaller():
     r = row(risk_shares=50)
     F.apply([r], ACCOUNT, RATES, 4, balances_counted=counted(10 ** 9))
@@ -104,23 +157,26 @@ def test_risk_decides_when_it_is_the_smaller():
 
 def test_the_room_share_and_the_unknown_rate_settings():
     """Room 50%: 20,000. Unknown rate 1.0. Risk shares 400: long 400 x 42.49 x 1.6 = 27,193.60, short
-    400 x 41.91 x 1.0 = 16,764: dearer 27,193.60. Share 20,000 / 27,193.60 = 0.73547, both sides
-    floor(294.19) = 294."""
+    400 x 41.91 x 1.0 = 16,764: dearer 27,193.60. Share 20,000 / 27,193.60 = 0.73547, long
+    floor(294.19) = 294. The short at its own margin (Ash, 2026-12-30): 20,000 / 41.91 = 477, so its
+    full 400 (was 294)."""
     r = row(risk_shares=400)
     F.apply([r], ACCOUNT, RATES, 4, room_share=Decimal("0.5"), unknown_rate=Decimal("1"),
             balances_counted=counted(10 ** 9))
-    assert r["long"]["shares"] == 294 and r["short"]["shares"] == 294
+    assert r["long"]["shares"] == 294 and r["short"]["shares"] == 400
 
 
 def test_the_live_check_scales_rows_without_an_entry():
-    """Room 40,000; two rows each needing 20,535.90: share 40,000 / 41,071.80 = 0.97390, so 170 each
-    side. Buying power left 5,000 against the open row's need 170 x 41.91 x 2.8 = 19,949.16: factor
-    0.25064. Long and short floor(170 x 0.25064) = 42. A reserved row is not scaled."""
+    """Room 40,000; two rows each needing 20,535.90: share 40,000 / 41,071.80 = 0.97390, so short 170,
+    and long 175 at its own margin (20,000 / 67.984 = 294, above its risk). Buying power left 5,000
+    against the open row's need 170 x 41.91 x 2.8 = 19,949.16: factor 0.25064. Short floor(170 x
+    0.25064) = 42; long 5,000 / (42.49 x 1.6 = 67.984) = 73 (Ash, 2026-12-30; was 42, the short's
+    fraction). A reserved row is not scaled."""
     a, b = row("AAAA"), row("BBBB")
     head = F.apply([a, b], ACCOUNT, {**RATES, "BBBB": RATES["AAAA"]}, 4, reserved=["BBBB"],
                    balances_counted=counted(5000))
-    assert (a["long"]["shares"], a["short"]["shares"], a["long"]["decided_by"]) == (42, 42, "live")
-    assert (b["long"]["shares"], b["short"]["shares"]) == (170, 170)
+    assert (a["long"]["shares"], a["short"]["shares"], a["long"]["decided_by"]) == (73, 42, "live")
+    assert (b["long"]["shares"], b["short"]["shares"]) == (175, 170)
     assert head["scaled"] == 0.2506
 
 
@@ -184,10 +240,12 @@ def test_the_plan_view_fits_with_the_accounts_own_numbers():
     r = v["rows"][0]
     # Risk $100 / 0.57 = 175 each side; the dearer need 175 x 41.91 x 2.8 = 20,535.90 fits the
     # 40,000 room (share 1), but the live check's buying power 20,000 is less: factor 20,000 /
-    # 20,535.90 = 0.97390, floor(175 x 0.97390) = 170 each side. (Equal quarters gave 147 and 85
-    # until 2026-11-19.)
-    assert v["fit"]["state"] == "OK" and r["long"]["shares"] == 170 and r["short"]["shares"] == 170
-    assert v["fit"]["share_of_risk"] == 1.0 and r["long"]["decided_by"] == "live"
+    # 20,535.90 = 0.97390, short floor(175 x 0.97390) = 170. The long costs 175 x 42.49 x 1.6 =
+    # 11,897.20 at its own margin, inside the 20,000, so it keeps its 175 (Ash, 2026-12-30; was 170).
+    # (Equal quarters gave 147 and 85 until 2026-11-19.)
+    assert v["fit"]["state"] == "OK" and r["long"]["shares"] == 175 and r["short"]["shares"] == 170
+    assert v["fit"]["share_of_risk"] == 1.0
+    assert (r["long"]["decided_by"], r["short"]["decided_by"]) == ("risk", "live") and r["margins_differ"] is True
 
 
 class _Store:

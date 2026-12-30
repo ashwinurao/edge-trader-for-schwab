@@ -96,6 +96,14 @@
   .estn { font: 800 20px var(--mono); color: var(--text); opacity: .78; }
   .estn i { font-style: normal; color: var(--faint); margin-right: 3px; }
   .estsub { font: 600 10.5px var(--mono); color: var(--faint); }
+  /* Long and short shares, each with its own margin, when the two margins differ (Ash, 2026-12-30). */
+  .two { display: grid; grid-template-columns: auto auto auto; column-gap: 9px; row-gap: 1px; align-items: baseline; justify-items: end; }
+  .two > span { white-space: nowrap; }
+  .two .n { font: 800 17px var(--mono); letter-spacing: -.01em; } .two .n.LONG { color: var(--upT); } .two .n.SHORT { color: var(--downT); }
+  .two .n i { font-style: normal; opacity: .6; margin-left: 2px; }
+  .two .m { font: 600 11.5px var(--mono); color: var(--dim); } .two .r { font: 600 10.5px var(--mono); color: var(--faint); }
+  .two .mbw { align-self: center; } .two .mb { width: 72px; } .two .mbw em { min-width: 34px; text-align: right; }
+  .two .off { opacity: .6; }
   .tag.EST { color: var(--dim); border: 1px dashed var(--faint); background: transparent; }
   .why { color: var(--faint); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
   .toast { position: fixed; right: 16px; bottom: 16px; max-width: 520px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
@@ -220,7 +228,10 @@ function header(row, e, side, lp, k) {
   const pxColor = lp && prevClose !== null ? (lp.px >= prevClose ? "var(--upT)" : "var(--downT)") : "var(--text)";
   const atr = typeof row.atr === "number" ? `<span class="chip">ATR ${f2(row.atr)}</span>` : "";
   let lev = "";
-  const ls = s && typeof s.leverage === "number" ? s : (!s && ef ? [ef.long, ef.short].filter(x => x && !x.calm_no_long).sort((a, b) => a.leverage - b.leverage)[0] : null);
+  // Two lines, long and short, when Schwab's margins differ (fit.margins_differ): each line names its
+  // own margin, so the one margin chip goes. Once a side is filled only that side is shown.
+  const both = k !== "FILLED" && (s && typeof s.shares === "number" ? row.margins_differ : (row.bar || {}).state !== "FINAL" && ef && ef.margins_differ);
+  const ls = both ? null : s && typeof s.leverage === "number" ? s : (!s && ef ? [ef.long, ef.short].filter(x => x && !x.calm_no_long).sort((a, b) => a.leverage - b.leverage)[0] : null);
   if (ls && typeof ls.leverage === "number")
     lev = `<span class="chip${ls.rate_known ? "" : " unk"}" title="${ls.rate_known ? "Schwab's margin for this side, from this morning's preview" : "No preview for this side: the margin set under ⚙"}">${ls.leverage.toFixed(1)}x${ls.rate_known ? "" : "?"}</span>`;
   // The plan's 5% target once its order is sent (2026-11-18): 5% sits off the chart's price range.
@@ -229,7 +240,8 @@ function header(row, e, side, lp, k) {
   const tags = { FILLED: "FILLED", FLIP: "OTHER SIDE", CHASE: "PAST ENTRY", WORK: "WORKING", TAKEN: "YOURS", STOP: "CHECK", SENDING: "SENDING" };
   const tag = tags[k] ? `<span class="tag ${k === "SENDING" ? "WORK" : k}">${tags[k]}</span>` : "";
   let sh;
-  if (s && typeof s.shares === "number") {
+  if (both) sh = bothSides(s && typeof s.shares === "number" ? row : ef, side, !(s && typeof s.shares === "number"));
+  else if (s && typeof s.shares === "number") {
     const risk = typeof s.risk_shares === "number" ? s.risk_shares : s.shares;
     const w = risk > 0 ? Math.min(100, s.shares / risk * 100) : 0;
     sh = `<div class="sh"><span class="shn ${side}">${ARW[side]} ${s.shares.toLocaleString()}</span>` +
@@ -250,6 +262,29 @@ function header(row, e, side, lp, k) {
   const ovTag = ov ? `<span class="tag ${ov.ok ? "OVR" : "OVRBAD"}" title="${esc(ov.ok ? `Your pick. OV's pick ${ov.from} is out of today's plan.` : ov.text)}">${ov.ok ? "SWAPPED" : "CHECK"}</span>` : "";
   const rst = ov && ovs.open && !(ent0.order_id) ? `<button class="ib rst" data-reset="${row.rank}" title="Back to OV's pick">↺ ${esc(ov.from)}</button>` : "";
   return `${tkHtml}${ovTag}${rst}<span class="px" style="color:${pxColor}">${lp ? f2(lp.px) : "—"}</span>${atr}${lev}${tgt}${tag}${estTag}<span class="sp"></span>${sh}`;
+}
+
+// Both sides' shares with their margins (Ash, 2026-12-30 15:32:34 UTC). Before the 09:30 bar each line
+// is an estimate with its usual range; after it, the side in play is bright and the other dimmed, and
+// each side has the bar of its shares against what risk alone gives (Ash, 2026-12-30 15:46:32 UTC).
+function bothSides(src, side, est) {
+  const line = S1 => {
+    const x = src[S1.toLowerCase()] || {}, num = v => typeof v === "number";
+    const cut = num(x.shares) && num(x.risk_shares) && x.shares < x.risk_shares;
+    const [lo, hi] = x.usually || [];
+    const note = est && num(lo) && num(hi) && hi - lo >= 10 ? `${lo.toLocaleString()}–${hi.toLocaleString()}` : "";
+    const w = num(x.shares) && num(x.risk_shares) && x.risk_shares > 0 ? Math.min(100, x.shares / x.risk_shares * 100) : 0;
+    const tip = `${S1 === "LONG" ? "Long" : "Short"}: ` + (est ? `estimate${src.as_of_et ? " of " + src.as_of_et + " ET" : ""}${note.includes("–") ? ", usually " + note : ""}. ` : "") +
+      (cut ? `Cut by the account's room; risk alone gives ${x.risk_shares.toLocaleString()}.` : "Risk decides.") +
+      (x.rate_known ? " Schwab's margin from this morning's preview." : " No preview for this side: the margin set under ⚙.");
+    const off = !est && side !== S1 ? " off" : "";
+    const left = est ? `<span class="r" title="${esc(tip)}">${note}</span>` :
+      `<span class="mbw${off}" title="${esc(tip)}"><span class="mb"><u style="width:${w}%"></u></span><em>${cut ? x.risk_shares.toLocaleString() : ""}</em></span>`;
+    return left +
+           `<span class="n ${S1}${off}" title="${esc(tip)}">${ARW[S1]} ${est ? "<i>≈</i>" : ""}${num(x.shares) ? x.shares.toLocaleString() : "—"}</span>` +
+           `<span class="m${off}" title="${esc(tip)}">${num(x.leverage) ? x.leverage.toFixed(1) + "x" + (x.rate_known ? "" : "?") : ""}</span>`;
+  };
+  return `<div class="two">${line("LONG")}${line("SHORT")}</div>`;
 }
 
 // Layout B (Ash's pick on the card, 2026-11-19 16:05:53 UTC, "B: one number with range"): one number,

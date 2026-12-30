@@ -21,6 +21,16 @@ stop (as a % of price) gets more. It beat equal quarters in every period tested 
 2026, 2023-25, 2020-22: ov-research/nov_20k_backtest/allocation/README.md, rule "same % of risk for
 all"). The room was `4 x equity x room share / picks` per pick from 2026-11-18 to 2026-11-19.
 
+Each side at its own margin (Ash, 2026-12-30 15:34:46 UTC, project thread "Show long and short shares
+on Opening plan", card "Size each side from its own margin on the Opening plan?", pick "Yes, each side
+at its own margin"): the split above still gives each pick its part of the room, share x the dearer
+side's need. When Schwab's margin differs long and short, the cheaper side then gets as many shares as
+that same part buys at its own margin, never above its risk shares: min(risk shares, floor(part /
+(entry x rate))). Until then both sides got the dearer side's fraction, so a 4x long was sized as if
+it had the short's 3.3x. Whichever sides the four picks take, each costs at most its own part, so the
+total still never goes over the room. A pick with the same margin both sides is sized as before. The
+live check below scales the same way.
+
 The numbers:
 - `LEVERAGE` 4: Schwab's buyingPower counts four dollars for each dollar of requirement, and its
   requirement for an order is the order value times the name's rate (1.0 to 2.8 seen, 2026-11-16 to
@@ -34,8 +44,9 @@ The numbers:
 - The live check: the plan's rows that have no entry yet (`reserved` names the others) cost
   shares x entry x rate against each buying power number that counts (plan.balances_counted). If
   that cost is more than the number, every such row is scaled down by the same factor, rounded
-  down. A number below 0 allows 0. A row that already has an entry is not scaled again: Schwab's
-  numbers already hold its order.
+  down (a side with the better margin keeps what the row's scaled cost buys at that margin). A
+  number below 0 allows 0. A row that already has an entry is not scaled again: Schwab's numbers
+  already hold its order.
 
 The result is the row's shares: what Place, Flip and the size stage read (companion/plan_size.py,
 1 share at the test stage). `risk_shares` keeps what risk alone gives, for the page's bars.
@@ -129,6 +140,25 @@ def _num(d: Optional[Decimal]) -> Optional[float]:
     return None if d is None else float(d)
 
 
+def margins_differ(row: Mapping) -> bool:
+    """True when the page lists both sides' shares: Schwab's margin is not the same long and short and
+    both sides can trade (Ash, 2026-12-30 15:32:34 UTC, project thread "Show long and short shares on
+    Opening plan": "i need both long and short shares listed there, if the long and short margins are
+    different"). A side with no shares from the risk (a calm day's long) has nothing to list."""
+    long, short = row.get("long"), row.get("short")
+    if not isinstance(long, Mapping) or not isinstance(short, Mapping):
+        return False
+    if long.get("rate") is None or short.get("rate") is None:
+        return False
+    return bool(long.get("risk_shares")) and bool(short.get("risk_shares")) and long["rate"] != short["rate"]
+
+
+def _at_own_margin(even: int, most: int, part: Decimal, entry: Decimal, rate: Decimal) -> int:
+    """One side's shares when the pick's margins differ: what `part` of the room buys at the side's own
+    margin, never above `most`, and never below `even` (the dearer side's fraction, which always fits)."""
+    return max(even, min(most, _floor(part / (entry * rate))))
+
+
 def apply(rows: list, account: Optional[Mapping], rates: Optional[Mapping], ranks: int,
           room_share: Decimal = ROOM_SHARE_DEFAULT, unknown_rate: Decimal = UNKNOWN_RATE_DEFAULT,
           reserved: Iterable[str] = (), balances_counted=None) -> dict:
@@ -176,10 +206,12 @@ def apply(rows: list, account: Optional[Mapping], rates: Optional[Mapping], rank
                 side.update(fit_shares=None, decided_by=None)
                 continue
             sized.append((r, s, entry, used_rate, risk_n))
+        r["margins_differ"] = margins_differ(r)
     # Same share of its risk for every pick (Ash, 2026-11-19 22:33:09 UTC): each row needs its dearer
     # side's full risk shares; when the rows together need more than the room, every side gets the
     # same fraction of its risk shares, rounded down. So the room splits in proportion to what each
-    # pick's risk needs (1 / stop %), and the total never goes over it.
+    # pick's risk needs (1 / stop %), and the total never goes over it. A cheaper side then fills the
+    # same part of the room at its own margin (Ash, 2026-12-30 15:34:46 UTC, module docstring).
     need_full = {}
     for r, s, entry, used_rate, risk_n in sized:
         t = str(r.get("ticker") or "").upper()
@@ -191,6 +223,9 @@ def apply(rows: list, account: Optional[Mapping], rates: Optional[Mapping], rank
     for r, s, entry, used_rate, risk_n in sized:
         side = r[s]
         fit_n = max(0, _floor(Decimal(risk_n) * share))
+        if r["margins_differ"]:
+            part = need_full[str(r.get("ticker") or "").upper()] * share
+            fit_n = _at_own_margin(fit_n, risk_n, part, entry, used_rate)
         n = min(risk_n, fit_n)
         side.update(fit_shares=fit_n, shares=n, decided_by="room" if fit_n < risk_n else "risk")
         cost[str(r.get("ticker") or "").upper()][s] = (Decimal(n) * entry * used_rate, Decimal(risk_n) * entry * used_rate)
@@ -216,10 +251,13 @@ def apply(rows: list, account: Optional[Mapping], rates: Optional[Mapping], rank
         return head
     if factor < 1:
         for r in open_rows:
+            part = max((c[0] for c in cost[str(r.get("ticker") or "").upper()].values()), default=Decimal(0)) * factor
             for s in SIDES:
                 side = r[s]
                 if isinstance(side.get("shares"), int) and side.get("fit_shares") is not None:
                     scaled = _floor(Decimal(side["shares"]) * factor)
+                    if r["margins_differ"]:
+                        scaled = _at_own_margin(scaled, side["shares"], part, _dec(side["entry"]), _dec(side["rate"]))
                     if scaled < side["shares"]:
                         side.update(shares=scaled, decided_by="live")
         head["scaled"] = float(factor.quantize(Decimal("0.0001")))

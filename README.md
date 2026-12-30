@@ -579,7 +579,8 @@ the day's four picks as cards in rank order (`companion/opening_plan/static/open
   no preview), the **1 share / Full** switch (below, "The 1 share / Full switch"), a count of filled, working, flip
   and chase picks, **Place all 4**, **Flat all**, and **Details** (the table).
 - **Each card:** the ticker, its live price, ATR, the margin Schwab charges for the side ("2.5x", or
-  "1.4x?" when no preview gave the name's rate), the shares, and a chart of 1-minute bars fixed from
+  "1.4x?" when no preview gave the name's rate), the shares (**both sides**, each with its own margin,
+  when the long and short margins differ; below), and a chart of 1-minute bars fixed from
   08:30 to 11:00 ET (Alpaca's, through Edge Scanner, updated every 2 s, the forming minute included) with the BUY and SELL levels (the side shown is solid, the other dashed), the STOP
   once filled, the TARGET line (in range once the price nears it; the header's "TGT" chip names it as
   soon as the entry is sent), and the CHASE limit while a chase rests. Before its 09:30 minute the card shows the
@@ -608,6 +609,15 @@ the day's four picks as cards in rank order (`companion/opening_plan/static/open
   order reads it, and a card sizes from its own 09:30 minute as soon as that minute is in. With no
   risk set, no ATR or no price from Edge Scanner the card says why there is no estimate; with
   buying power not known it shows no shares.
+- **Long and short shares** (Ash, project thread, 2026-12-30 15:32:34 UTC: "i need both long and short
+  shares listed there, if the long and short margins are different"). When a pick's two margins differ
+  (`fit.margins_differ`), the card lists two lines in place of the one number and the margin chip: the
+  long's shares and margin over the short's. Before the 09:30 minute both are estimates ("≈"), with
+  their usual range beside them when it is 10 shares or more. After it, each side has its own bar of its
+  shares against what the risk alone gives (that number stands beside the bar when the room cuts the
+  side), and the side in play is bright and the other dimmed. A filled
+  pick shows its own side only, and a calm day the short only. A side with no preview uses the gear's
+  margin and shows "?". With the same margin on both sides the card is as before.
 - **One big button per card**, for what the pick needs now: **Flip** to the other side when the price
   crossed it while the entry rests; **Chase** when the price is past the entry with nothing filled;
   **Flatten** once filled. **Cancel** and **Take** are small beside it. Before any entry exists today
@@ -677,16 +687,25 @@ the rows together need more than the room, every side gets the same share of its
 `floor(risk shares x room / total need)`; otherwise every side keeps its risk shares. So a pick whose
 stop is tighter, as a % of price, gets more buying power. This beat equal quarters in every period
 tested (November 2026, 2026, 2023-25 and 2020-22; project research
-`ov-research/nov_20k_backtest/allocation/README.md`, rule "same % of risk for all"). The rate is
-Schwab's for that name and side from this morning's previews (day-trading buying power first, then
-buying power); a name with no preview counts at the gear's margin (2.8 by default, the most Schwab
+`ov-research/nov_20k_backtest/allocation/README.md`, rule "same % of risk for all").
+
+When a pick's long and short margins differ, the side with the better margin fills the pick's same part
+of the room at its own margin, never above its risk shares (Ash's card pick "Yes, each side at its own
+margin", 2026-12-30 15:34:46 UTC; before that both sides got the dearer side's fraction). Whichever
+sides the picks take, each costs at most its part, so the total stays inside the room. A Flip sends
+the new side's own shares, so a flip from a 4x long to a 3.3x short sends fewer.
+
+The rate is Schwab's for that name and side from this morning's previews (day-trading buying power
+first, then buying power); a name with no preview counts at the gear's margin (2.8 by default, the most Schwab
 charged 2026-11-16 to 11-18). Then the rows without an entry today are scaled down together, rounded down, so their cost
-stays inside each buying power number Schwab reports. A number below 0 gives 0 shares. When the account
-or its buying power is not known, the row has no shares and says why: nothing is sent on a guess. The
+stays inside each buying power number Schwab reports, here too with each side at its own margin. A
+number below 0 gives 0 shares. When the account or its buying power is not known, the row has no shares and says why: nothing is sent on a guess. The
 page shows shares and percents only, never a dollar amount, also with `--private`. Example with equity
 10,000 and the room at 100% (40,000), rate 1.0: four picks whose risk needs 20,000, 20,000, 10,000 and
 10,000 (60,000 in all) each get 40,000 / 60,000 = two thirds of their risk shares, 266 of 400, 666 of
-1,000, 66 of 100 and 666 of 1,000; equal quarters gave 200, 500, 100 and 1,000
+1,000, 66 of 100 and 666 of 1,000; equal quarters gave 200, 500, 100 and 1,000. With a long rate of
+1.0 (4x) and a short rate of 1.2 (3.3x), four picks of 400 risk shares at 50 long and 49.50 short need
+23,760 each on the short side, so each gets 10,000 of the room: 168 shares short and 200 long
 (`tests/test_opening_plan_a1.py`). The 1 share / Full switch still decides what is sent.
 
 **Place, Cancel and Flip on the plan rows (off by default).** With both `EDGE_TRADER_PLAN_BUTTONS=1`
